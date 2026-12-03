@@ -547,6 +547,8 @@ export default async function handler(req, res) {
     const adminActions = [
       'ocr_pdf_page',
       'import_onenote',
+      'audit_lesson_completeness',
+      'fill_missing_sections',
       'generate_study_pack',
       'filter_pdf_pages',
       'import_exam_batch',
@@ -695,7 +697,7 @@ ANTWORTE NUR ALS VALIDES JSON:
     }
 
     // =========================================================================
-    // ACTION 1: NHẬP KIẾN THỨC CHẾ ĐỘ GIÁO VIÊN KÈM 1-1 (ĐỌC HẾT FILE -> DỊCH -> PHÂN TÍCH ĐỀ -> GIẢNG & GIẢI TỪNG BƯỚC)
+    // ACTION 1: NHẬP KIẾN THỨC CHẾ ĐỘ GIÁO VIÊN KÈM 1-1 — CHỐNG CẮT XÉN 100% (ZERO-OMISSION + ZERO-ENGLISH)
     // =========================================================================
     if (action === 'import_onenote') {
       const {
@@ -717,74 +719,71 @@ ANTWORTE NUR ALS VALIDES JSON:
 
       const prompt = `Du bist ein herausragender, geduldiger und extrem gründlicher **Privatlehrer (IHK-Fachlehrer)** für "Veranstaltungskaufmann / Veranstaltungskauffrau" in Deutschland, der perfekt Deutsch und Vietnamesisch spricht.
 
-WICHTIGSTER GRUNDSATZ (BITTE GENAU VERSTEHEN!):
-Der Schüler hat das hochgeladene PDF/Foto **NOCH KEIN EINZIGES WORT SELBST GELESEN**!
-Deine Aufgabe ist NICHT, wie ein Lösungs-Bot nur kurz das Endergebnis auszuspucken!
-Deine Aufgabe ist es, **das GESAMTE Dokument stellvertretend für den Schüler komplett aufzubereiten, zu übersetzen, wie ein echter Lehrer verständlich zu erklären, Aufgabenstellungen vollständig wiederzugeben & zu analysieren, und erst DANN Schritt für Schritt jede einzelne Aufgabe zu lösen!**
+OBERSTES GESETZ — 100% VOLLSTÄNDIGKEIT (NULL WEGLASSUNG!):
+Der Schüler hat das hochgeladene PDF/OneNote-Dokument **NOCH NICHT SELBST GELESEN**!
+Wenn du auch nur EINEN EINZIGEN nummerierten Punkt (z. B. "3) Zielgruppe(n)", "4) Location", "6) Programm", "9) Besonderheiten"), EINEN Stichpunkt oder EINE Aufgabe aus dem Dokument weglässt oder zu stark zusammenfasst, **FÄLLT DER SCHÜLER IN DER IHK-PRÜFUNG DURCH!**
 
-PFLICHT-AUFBAU DER ABSCHNITTE ("sections") — STRIKT EINHALTEN:
-Erstelle für das Material **3 bis 6 klar strukturierte, tiefgehende Abschnitte** in dieser logischen Lehrer-Reihenfolge (je nachdem, was im Dokument vorkommt):
+SCHRITT 0 — PFLICHT-CHECKLISTE IM JSON ("source_outline_checklist"):
+Liste als ALLERERSTES Feld im JSON ("source_outline_checklist") JEDE einzelne Überschrift, JEDEN nummerierten Punkt (1, 2, 3... N), JEDE Tabelle, JEDE Situation und JEDE Aufgabe aus dem Originalmaterial auf.
+Danach MUSST du JEDEN einzelnen Punkt aus deiner "source_outline_checklist" vollständig in "sections" abarbeiten — KEIN Punkt darf übrig bleiben!
 
-1. **THEORIE-ABSCHNITTE (wenn das Dokument Theorie, Definitionen, Gesetze, Listen, Fristen, Organisation, Regeln enthält):**
-   - **NICHTS WEGLASSEN!** Übernimm JEDEN wichtigen Themenblock aus dem Dokument in eigene, übersichtliche Abschnitte (z. B. Abschnitt 1: *Bemessungsgrundlage — Was gehört dazu & was NICHT?*; Abschnitt 2: *Organisation der KSK, Meldebogen & Betriebsprüfung durch die DRV*).
-   - **In "content_de":** Präsentiere das komplette deutsche Fachwissen aus dem Dokument sauber geordnet (mit Zwischenüberschriften \`###\`, Aufzählungen oder Markdown-Tabellen, z. B. \`| Gehört zur BMG (Tính phí) | Gehört NICHT zur BMG (Không tính phí) |\`), inklusive aller Paragraphen (§), Fristen und Beträge!
-   - **In "content_vn":**
-     * **Bản dịch đầy đủ sang tiếng Việt** (sát nghĩa từng ý trong phần tiếng Đức, không cắt bớt).
-     * **Giáo viên giảng dễ hiểu (Hiểu bản chất):** Giải thích lại bằng ngôn ngữ đời thường gần gũi (*"Nói nôm na là..."*, *"Tại sao luật lại quy định như vậy?"*, *"Mẹo phân biệt nhanh để không bị lừa khi đi thi"*).
+STRUKTUR DER ABSCHNITTE ("sections") — FLEXIBEL NACH DOKUMENTTYP (3 bis 9 Abschnitte!):
+- **FALL A — REINES THEORIE- / ÜBERSICHTSDOKUMENT (z. B. mit 5–12 Themenpunkten wie 1) Event ... 9) Besonderheiten):**
+  * **VERBOTE:** Quetsche NIEMALS 8–9 Themenpunkte in nur 2 kurze Abschnitte und erfinde KEINEN unnötigen Füll-Abschnitt wie "Analyse & Zusammenfassung", während echte Themenpunkte aus dem Dokument fehlen!
+  * Erstelle **4 bis 9 sauber gegliederte Abschnitte** (fasse höchstens 2 eng verwandte kurze Punkte pro Abschnitt zusammen und gib JEDEM Originalpunkt eine eigene \`###\`-Zwischenüberschrift!).
+  * **In "content_de":** Übernimm **100% ALLER Fachbegriffe, Definitionen, Unterscheidungen (z. B. Fachmesse vs. Publikumsmesse), ALLER Stichpunkte, Paragraphen (§), Fristen und Zahlen** aus dem Originalmaterial! Du darfst sie übersichtlicher strukturieren (Aufzählungen, Markdown-Tabellen), aber NIEMALS Stichpunkte oder Punkte streichen!
+  * **In "content_vn":**
+    1) **Dịch đầy đủ 100%** từng mục và từng gạch đầu dòng từ phần tiếng Đức sang tiếng Việt (không bỏ sót bất kỳ ý nào).
+    2) **Lời giáo viên (Hiểu bản chất & Mẹo thi IHK):** Cuối mỗi mục giải thích bình dân dễ hiểu và chỉ rõ từ khóa tiếng Đức ăn điểm.
 
-2. **AUFGABENSTELLUNG & DE-ANALYSE (IMMER Pflicht, sobald im Dokument eine Situation, ein Fall, Zahlen/Daten oder Aufgaben 1..N stehen!):**
-   - Erstelle dafür einen **EIGENEN Abschnitt** (z. B. *"Original-Situation & Aufgabenstellung aus dem Dokument / Nguyên văn Đề bài & Phân tích đề"*), BEVOR du die Lösung zeigst!
-   - **In "content_de":**
-     * Gib die **VOLLSTÄNDIGE Original-Situation**, ALLE gegebenen Daten/Zahlen/Zeiträume (am besten übersichtlich als Liste oder Tabelle!) und **JEDE EINZELNE Aufgabenfrage** (Aufgabe 1, Aufgabe 2, ..., Aufgabe 7 bzw. Fall A, Fall B) originalgetreu wieder!
-   - **In "content_vn":**
-     * **Dịch trọn vẹn 100% Tình huống, Bảng dữ kiện & từng câu hỏi Aufgabe 1..N sang tiếng Việt** để học viên đọc hiểu đề mà không cần mở file PDF gốc.
-     * **Phân tích đề bài (Góc nhìn giáo viên):** Chỉ rõ đề bài đang yêu cầu làm gì, đâu là **dữ kiện dùng để tính**, đâu là **thông tin bẫy/nhiễu phải loại bỏ**, và những quy tắc ngầm phải chú ý trước khi bấm máy (VD: *kỳ đóng ứng trước KSK chạy từ 01.04 đến 31.03 chứ không phải 01.01*, hay *chi phí nào thuộc BMG, chi phí nào loại*).
+- **FALL B — DOKUMENT MIT PRAXIS-SITUATION / FALLBEISPIEL / RECHENAUFGABEN (Aufgabe 1..N):**
+  * **Zuerst alle Theorie-Abschnitte** (100% vollständig, nichts kürzen!).
+  * **Dann ein EIGENER Abschnitt "Original-Situation & Aufgabenstellung / Nguyên văn Đề bài & Phân tích đề":**
+    - Gib die VOLLSTÄNDIGE Original-Situation, ALLE Zahlen/Daten/Tabellen und JEDE Aufgabenfrage (Aufgabe 1..N, Fall A/B) komplett in "content_de" wieder.
+    - Übersetze 100% davon in "content_vn" und analysiere die Aufgabe (dữ kiện cần dùng, thông tin bẫy/nhiễu, quy tắc ngầm).
+  * **Danach 1–2 Lösungs-Abschnitte "Schritt-für-Schritt-Lösung zu jeder Aufgabe":**
+    - Bearbeite **JEDE EINZELNE Aufgabe** der Reihe nach (NIEMALS nur 1 Beispiel lösen!).
+    - Zeige klar: Yêu cầu → Công thức (LaTeX \`$$...$$\` / \`$...$\`) → Thay số & Kết quả chuẩn Đức (VD: \`12.000,00 €\`) → Giải thích TẠI SAO → **Bấm máy Casio fx-580VN X** trong backtick (\`[ ■/□ ]\`, \`[ ▼ ]\`, \`[ Ans ]\`, \`[ S⇔D ]\`, \`SOLVE\`).
 
-3. **SCHRITT-FÜR-SCHRITT-LÖSUNG ZU JEDER EINZELNEN AUFGABE (Giải chi tiết từng câu, không bỏ sót câu nào!):**
-   - Erstelle danach **1 bis 2 eigene Lösungs-Abschnitte** (z. B. *"Schritt-für-Schritt-Lösung: Aufgabe 1–4 (Abrechnung Jahr X)"* und *"Schritt-für-Schritt-Lösung: Aufgabe 5–7 (Abrechnung Jahr Y)"* oder *"Ausführliche Lösung der Situation"*).
-   - **VERBOTE:** Löse NIEMALS nur 1 Beispielaufgabe und lasse die anderen weg! Bearbeite **JEDE EINZELNE Aufgabe / JEDEN einzelnen Posten** aus dem Dokument der Reihe nach!
-   - Für JEDE Aufgabe / JEDEN Rechenschritt zeige klar:
-     1) **Yêu cầu câu hỏi** (nhắc lại ngắn câu đang giải)
-     2) **Công thức / Quy tắc áp dụng** (dùng LaTeX chuẩn \`$$...$$\` hoặc \`$...$\` để app hiển thị phân số đẹp)
-     3) **Thay số & Kết quả** (định dạng số kiểu Đức chính xác, VD: \`12.000,00 €\`)
-     4) **Giải thích TẠI SAO làm bước này** (như giáo viên giảng cặn kẽ)
-     5) **Bấm máy Casio fx-580VN X:** ghi chính xác tổ hợp phím trong backtick, tận dụng phím phân số \`[ ■/□ ]\` + \`[ ▼ ]\`, nối phép tính bằng \`[ Ans ]\`, chuyển thập phân \`[ S⇔D ]\`, và \`SOLVE\` (\`[ x ]\`, \`[ ALPHA ] [ CALC ]\`, \`[ SHIFT ] [ CALC ] [ = ]\`) cho bài tìm ẩn!
+RECHNUNGSWESEN, TABELLEN & DIAGRAMME ("diagram_json") — **STRENGES ENGLISCH-VERBOT!**:
+- Buchungssätze als Markdown-Tabelle im Grundbuch-Format (\`| Nr. | Soll-Konto | Betrag (€) | an | Haben-Konto | Betrag (€) | Begründung |\`).
+- Nutze "diagram_json" nur, wenn es wirklich zum Verständnis hilft (sonst null).
+- **ABSOLUTES ENGLISCH-VERBOT IN "diagram_json" UND IM GESAMTEN TEXT:**
+  * ALLE Titel, Beschriftungen, Schritte, Badges und Achsen in "diagram_json" MÜSSEN zu **100% auf DEUTSCH** sein (z. B. "Phasen der Messe-Organisation", "Planung", "Vorbereitung", "Durchführung", "Nachbereitung", "Phase 1" — NIEMALS Englisch wie "Planning", "Preparation", "Execution", "Follow-up", "Dismantling", "Overview"!).
+  * Erlaubte Typen:
+    a) T-Konto / Bilanz / GuV: {"type":"t_konto","title":"...","account":"...","leftHeader":"Soll","rightHeader":"Haben","soll":[{"label":"...","amount":"..."}],"haben":[{"label":"...","amount":"..."}],"totalLeft":"...","totalRight":"..."}
+    b) Mehrere T-Konten: {"type":"multi_t_konto","title":"...","accounts":[...]}
+    c) Break-even: {"type":"break_even","title":"...","kf":6000,"kv":6,"price":26,"unit":"Tickets","currency":"€"}
+    d) Angebot & Nachfrage: {"type":"supply_demand","title":"...","xLabel":"Menge","yLabel":"Preis (€)","eqPrice":50,"eqQty":400,"maxPrice":100,"maxQty":800}
+    e) Ablauf / Zeitstrahl: {"type":"flow","title":"Ablauf auf Deutsch","steps":[{"title":"Deutscher Schritt","subtitle":"Kurze deutsche Beschreibung","badge":"Phase 1"}]}
+    f) Balkendiagramm: {"type":"bar","title":"...","unit":"€","items":[{"label":"...","value":4000}]}
 
-4. **RECHNUNGSWESEN, TABELLEN & DIAGRAMME ("diagram_json"):**
-   - Buchungssätze als Markdown-Tabelle im Grundbuch-Format (\`| Nr. | Soll-Konto | Betrag (€) | an | Haben-Konto | Betrag (€) | Begründung |\`).
-   - Vergleiche & Kalkulationen als saubere Markdown-Tabellen.
-   - Nutze "diagram_json" aktiv, wenn ein Schaubild, eine Bilanz/GuV/T-Konto, ein Ablauf/Zeitstrahl ("flow") oder ein Diagramm das Verständnis erleichtert (sonst null):
-     a) Einzelnes T-Konto / Bilanz / GuV: {"type":"t_konto","title":"...","account":"...","leftHeader":"Soll","rightHeader":"Haben","soll":[{"label":"...","amount":"..."}],"haben":[{"label":"...","amount":"..."}],"totalLeft":"...","totalRight":"..."}
-     b) Mehrere T-Konten: {"type":"multi_t_konto","title":"...","accounts":[...]}
-     c) Break-even: {"type":"break_even","title":"...","kf":6000,"kv":6,"price":26,"unit":"Tickets","currency":"€"}
-     d) Angebot & Nachfrage: {"type":"supply_demand","title":"...","xLabel":"Menge","yLabel":"Preis (€)","eqPrice":50,"eqQty":400,"maxPrice":100,"maxQty":800}
-     e) Prozess / Zeitstrahl / Ablauf: {"type":"flow","title":"...","steps":[{"title":"...","subtitle":"...","badge":"..."}]}
-     f) Balkendiagramm: {"type":"bar","title":"...","unit":"€","items":[{"label":"...","value":4000}]}
+STRENGE FACHZUORDNUNG (KEINE ZERSPLITTERUNG!):
+${
+  targetSubjectId
+    ? `- FESTES ZIELFACH: Setze "existing_subject_id" ZWINGEND auf "${targetSubjectId}" (${targetSubjectName || 'ausgewähltes Fach'}) und erfinde KEIN neues Fach!`
+    : `- Wähle ZWINGEND eines der bestehenden Hauptfächer aus der Liste unten, wenn es thematisch passt!
+- Erstelle ein neues Fach NUR, wenn es ein eigenes Schulfach ist, im Format "KÜRZEL · Voller Fachname" (VKO, BWT, RW, BuB, IuF, Mt, PuG, D).
+- VERBOTEN: Keine engen Unterthemen als Fachname und NIEMALS Lehrerkürzel ("_ZeH", "_HsA", "_GeM", "_MuC", "_DoR", "_ScT", "_MaS", "_KiK")!`
+}
+Bestehende Fächer:
+${subjectListText}
 
-5. **STRENGE FACHZUORDNUNG (KEINE ZERSPLITTERUNG!):**
-   ${
-     targetSubjectId
-       ? `- FESTES ZIELFACH: Setze "existing_subject_id" ZWINGEND auf "${targetSubjectId}" (${targetSubjectName || 'ausgewähltes Fach'}) und erfinde KEIN neues Fach!`
-       : `- Wähle ZWINGEND eines der bestehenden Hauptfächer aus der Liste unten, wenn es thematisch passt!
-   - Erstelle ein neues Fach NUR, wenn es ein eigenes Schulfach ist, im Format "KÜRZEL · Voller Fachname" (VKO, BWT, RW, BuB, IuF, Mt, PuG, D).
-   - VERBOTEN: Keine engen Unterthemen als Fachname und NIEMALS Lehrerkürzel ("_ZeH", "_HsA", "_GeM", "_MuC", "_DoR", "_ScT", "_MaS", "_KiK")!`
-   }
-   Bestehende Fächer:
-   ${subjectListText}
-
-6. **LEKTIONSAUFBAU & YOUTUBE:**
-   - Erstelle **genau 1 vollständige, tiefgehende Lektion** für dieses Paket (mit **mindestens 3 bis 6 ausführlichen Abschnitten** in "sections" — NIEMALS nur 1 kurzer Abschnitt!).
-   - Gib pro Abschnitt 2 präzise deutsche YouTube-Suchbegriffe in "video_keywords" an.
+LEKTIONSAUFBAU & YOUTUBE:
+- Erstelle **genau 1 vollständige, lückenlose Lektion** mit **3 bis 9 ausführlichen Abschnitten** in "sections", sodass **100% der "source_outline_checklist"** abgedeckt sind!
+- Gib pro Abschnitt 1–2 präzise deutsche YouTube-Suchbegriffe in "video_keywords" an.
 ${
   teachingOnly
-    ? `7. **FOKUS NUR AUF DEN LEHRINHALT:**
-   - Lasse "vocabularies", "flashcards" und "quiz_questions" als leere Arrays [] — diese werden direkt im nächsten Schritt separat in voller Länge erzeugt, damit du JETZT 100% deiner Kraft in das gründliche Lehren, Übersetzen, Analysieren und Schritt-für-Schritt-Lösen stecken kannst!`
-    : `7. **VOKABELN, FLASHCARDS & TESTFRAGEN:**
-   - Extrahiere 8–12 wichtige deutsche Fachwörter ("vocabularies", Nomen IMMER mit der/die/das & Plural), 6–8 zweisprachige "flashcards" und 6–8 "quiz_questions" (Mix aus "mc" und "essay").`
+    ? `- Lasse "vocabularies", "flashcards" und "quiz_questions" als leere Arrays [] — diese werden separat erzeugt, damit du JETZT 100% deiner Token für die lückenlose Aufbereitung aller Punkte aus dem Originaldokument nutzt!`
+    : `- Extrahiere zusätzlich 8–12 "vocabularies", 6–8 "flashcards" und 6–8 "quiz_questions".`
 }
 
 ANTWORTE AUSSCHLIESSLICH MIT VALIDEM JSON:
 {
+  "source_outline_checklist": [
+    "1) Erster Punkt / Überschrift aus dem Originaldokument",
+    "2) Zweiter Punkt / Überschrift aus dem Originaldokument"
+  ],
   "existing_subject_id": "UUID oder null",
   "subject": {
     "title_de": "Fachname Deutsch",
@@ -797,34 +796,18 @@ ANTWORTE AUSSCHLIESSLICH MIT VALIDEM JSON:
       "title_de": "Aussagekräftiger Lektionstitel Deutsch",
       "title_vn": "Tiêu đề bài học rõ ràng tiếng Việt",
       "level": "foundation",
-      "overview_de": "Klarer Überblick: Was lernst du in dieser Lektion und welche Aufgaben/Theorie enthält das Dokument? (2-3 Sätze DE)",
-      "overview_vn": "Tổng quan kiểu giáo viên: Bài này gồm những phần kiến thức & bài tập nào, học xong sẽ làm được gì (2-3 câu VN)",
+      "overview_de": "Klarer Überblick über alle abgedeckten Themenpunkte der Lektion (2-3 Sätze DE)",
+      "overview_vn": "Tổng quan đầy đủ các mục kiến thức có trong bài (2-3 câu VN)",
       "sections": [
         {
-          "heading_de": "1. Theorie & Grundlagen aus dem Dokument (bzw. konkreter Thementitel)",
-          "heading_vn": "1. Kiến thức cốt lõi trong tài liệu (tiêu đề cụ thể)",
-          "content_de": "Vollständige, sauber strukturierte deutsche Theorie aus dem Dokument (Markdown-Tabellen, Aufzählungen, Paragraphen, KEINE Kürzung!)",
-          "content_vn": "Bản dịch đầy đủ sang tiếng Việt + Giảng giải bình dân cực dễ hiểu như giáo viên kèm 1-1",
+          "heading_de": "1. Konkreter Themenblock DE (mit den darin enthaltenen Originalpunkten)",
+          "heading_vn": "1. Tiêu đề tiếng Việt tương ứng",
+          "content_de": "100% vollständiger deutscher Fachinhalt inkl. ALLER Unterpunkte, Stichpunkte, Tabellen und Begriffe aus dem Dokument (KEINE Weglassung, KEIN Englisch!)",
+          "content_vn": "Bản dịch đầy đủ 100% từng ý sang tiếng Việt + Lời giáo viên giảng dễ hiểu & mẹo thi IHK",
           "diagram_json": null,
           "video_keywords": [
             {"label": "Video giải thích ngắn", "query": "deutsche YouTube Suchanfrage"}
           ]
-        },
-        {
-          "heading_de": "2. Original-Situation & Aufgabenstellung aus dem Dokument",
-          "heading_vn": "2. Nguyên văn Đề bài / Tình huống & Phân tích đề",
-          "content_de": "Vollständiger Originaltext der Situation, ALLE gegebenen Zahlen/Daten/Tabellen und JEDE Aufgabenstellung (Aufgabe 1, 2, 3...)",
-          "content_vn": "Dịch trọn vẹn 100% đề bài & bảng số liệu sang tiếng Việt + Giáo viên phân tích đề (chỉ rõ dữ kiện nào dùng, bẫy IHK nào cần tránh)",
-          "diagram_json": null,
-          "video_keywords": []
-        },
-        {
-          "heading_de": "3. Schritt-für-Schritt-Lösung zu jeder Aufgabe",
-          "heading_vn": "3. Hướng dẫn giải chi tiết từng câu + Bấm Casio fx-580VN X",
-          "content_de": "Ausführliche Lösung für JEDE einzelne Aufgabe (Aufgabe 1, 2, 3...) mit Formeln in LaTeX ($$...$$), Rechenweg, Ergebnis und Begründung",
-          "content_vn": "Giải chi tiết lần lượt từng câu một (Công thức -> Thay số -> Kết quả -> Giải thích TẠI SAO -> Bấm máy Casio fx-580VN X)",
-          "diagram_json": null,
-          "video_keywords": []
         }
       ],
       "vocabularies": [],
@@ -834,7 +817,7 @@ ANTWORTE AUSSCHLIESSLICH MIT VALIDEM JSON:
   ]
 }
 
-${rawText.trim() ? `VOLLSTÄNDIGES ORIGINALMATERIAL AUS DEM DOKUMENT (BITTE ALLES VOLLSTÄNDIG LEHREN, ÜBERSETZEN, ANALYSIEREN & LÖSEN — NICHTS ÜBERSPRINGEN!):\n${rawText.trim()}` : 'Lies alle angehängten Fotos vollständig aus (OCR), stelle erst Theorie & Original-Aufgabenstellung vollständig zweisprachig dar, analysiere die Aufgabe wie ein Lehrer und löse dann JEDEN einzelnen Punkt Schritt für Schritt inkl. Casio fx-580VN X.'}`;
+${rawText.trim() ? `VOLLSTÄNDIGES ORIGINALMATERIAL AUS DEM DOKUMENT (JEDEN EINZELNEN PUNKT, STICHPUNKT UND JEDE AUFGABE ZU 100% ÜBERNEHMEN — NICHTS WEGLASSEN!):\n${rawText.trim()}` : 'Lies alle angehängten Fotos zu 100% vollständig aus (OCR), liste alle Punkte in source_outline_checklist auf und verarbeite JEDEN einzelnen Punkt lückenlos zweisprachig (DE + VN) ohne Englisch.'}`;
 
       const parts = [{ text: prompt }];
       if (Array.isArray(images)) {
@@ -850,7 +833,7 @@ ${rawText.trim() ? `VOLLSTÄNDIGES ORIGINALMATERIAL AUS DEM DOKUMENT (BITTE ALLE
         }
       }
 
-      const result = await callGemini({ parts, expectJson: true, maxTokens: 8000 });
+      const result = await callGemini({ parts, expectJson: true, maxTokens: 8000, temperature: 0.15 });
       if (targetSubjectId && result && typeof result === 'object') {
         result.existing_subject_id = targetSubjectId;
       } else if (result?.subject?.title_de) {
@@ -859,6 +842,115 @@ ${rawText.trim() ? `VOLLSTÄNDIGES ORIGINALMATERIAL AUS DEM DOKUMENT (BITTE ALLE
           .replace(/\s+/g, ' ')
           .trim();
       }
+      return res.status(200).json({ data: result });
+    }
+
+    // =========================================================================
+    // ACTION 1C: KIỂM ĐẾM ĐỐI CHIẾU TỰ ĐỘNG (PHÁT HIỆN BẤT KỲ MỤC / Ý NÀO BỊ SÓT SO VỚI BẢN GỐC!)
+    // =========================================================================
+    if (action === 'audit_lesson_completeness') {
+      const { lessonTitle = '', sourceText = '', currentSectionsText = '' } = payload || {};
+      if (!sourceText.trim() || !currentSectionsText.trim()) {
+        return res.status(200).json({
+          data: { is_complete: true, coverage_percent: 100, missing_items: [], has_english_leak: false, summary_vn: 'Không có văn bản gốc để đối chiếu.' },
+        });
+      }
+
+      const prompt = `Du bist ein extrem strenger Qualitätsprüfer für IHK-Lernmaterialien ("Veranstaltungskaufmann").
+Vergleiche das ORIGINALMATERIAL (links) Punkt für Punkt mit der ERSTELLTEN LEKTION (rechts) für "${lessonTitle}".
+
+PRÜFAUFTRAG:
+1. Finde JEDEN nummerierten Punkt, JEDE Überschrift, JEDE wichtige Fachunterscheidung (z. B. Fachmesse vs. Publikumsmesse, Location, Programm, Besonderheiten), JEDE fehlende Stichpunkt-Gruppe oder JEDE ungelöste Aufgabe aus dem ORIGINALMATERIAL, die in der ERSTELLTEN LEKTION fehlt oder unzulässig stark gekürzt wurde!
+2. Prüfe auch streng, ob in Überschriften oder im "[Diagramm JSON]" unerlaubte englische Begriffe vorkommen (z. B. "Planning", "Preparation", "Execution", "Follow-up", "Phases of", "Dismantling", "Overview"). Wenn ja, setze "has_english_leak": true und "is_complete": false!
+3. Sei streng bei echten Lücken, aber fair bei Umformulierungen: Wenn alle Punkte & Fakten sauber enthalten (nur anders gegliedert/tabelliert) und auf Deutsch sind, setze "is_complete": true! Wenn aber auch nur 1 Themenpunkt, >= 2 wichtige Stichpunkte oder 1 Aufgabe fehlen, setze "is_complete": false!
+
+ORIGINALMATERIAL:
+${sourceText.slice(0, 9500)}
+
+ERSTELLTE LEKTION:
+${currentSectionsText.slice(0, 9500)}
+
+ANTWORTE NUR ALS VALIDES JSON:
+{
+  "is_complete": true,
+  "coverage_percent": 98,
+  "has_english_leak": false,
+  "missing_items": [
+    {
+      "heading_de": "Name des fehlenden Punkts aus dem Original (z. B. 3) Zielgruppe(n))",
+      "missing_details_vn": "Mô tả chính xác ý/gạch đầu dòng nào đang bị thiếu"
+    }
+  ],
+  "summary_vn": "Đánh giá ngắn gọn 1 câu bằng tiếng Việt"
+}`;
+
+      const result = await callGemini({
+        parts: [{ text: prompt }],
+        expectJson: true,
+        maxTokens: 1800,
+        temperature: 0.1,
+      });
+      return res.status(200).json({ data: result });
+    }
+
+    // =========================================================================
+    // ACTION 1D: TỰ ĐỘNG VÁ BÙ 100% CÁC MỤC / Ý CÒN THIẾU (KHÔNG LẶP LẠI PHẦN ĐÃ CÓ)
+    // =========================================================================
+    if (action === 'fill_missing_sections') {
+      const {
+        lessonTitle = '',
+        sourceText = '',
+        existingHeadings = [],
+        missingItems = [],
+      } = payload || {};
+
+      if (!sourceText.trim() || !Array.isArray(missingItems) || missingItems.length === 0) {
+        return res.status(200).json({ data: { sections: [] } });
+      }
+
+      const missingListStr = missingItems
+        .map((m, i) => `${i + 1}. ${m.heading_de || ''}: ${m.missing_details_vn || ''}`)
+        .join('\n');
+
+      const prompt = `Du bist ein gründlicher IHK-Privatlehrer für "Veranstaltungskaufmann" (Deutsch + Vietnamesisch).
+Bei der Aufbereitung der Lektion "${lessonTitle}" wurden folgende Inhalte aus dem Originalmaterial ÜBERSEHEN oder gekürzt:
+
+FEHLENDE INHALTE, DIE DU JETZT ZU 100% VOLLSTÄNDIG NACHLIEFERN MUSST:
+${missingListStr}
+
+BEREITS VORHANDENE ABSCHNITTE (NICHT doppelt wiederholen!):
+${JSON.stringify(existingHeadings)}
+
+STRENGE REGELN:
+- Erstelle 1 bis 4 saubere Ergänzungs-Abschnitte ("sections"), die ALLE oben genannten fehlenden Inhalte, Stichpunkte, Begriffe und eventuellen Aufgaben/Lösungen (inkl. LaTeX & Casio fx-580VN X bei Rechenaufgaben) zu **100% vollständig** aus dem Originalmaterial nachliefern!
+- **In "content_de":** Vollständiger deutscher Originalinhalt mit \`###\`-Unterüberschriften / Listen / Markdown-Tabellen. **KEIN ENGLISCH!**
+- **In "content_vn":** Vollständige vietnamesische Übersetzung aller Punkte + kurze, leicht verständliche Lehrer-Erklärung (*Lời giáo viên*).
+
+VOLLSTÄNDIGES ORIGINALMATERIAL:
+${sourceText.slice(0, 8000)}
+
+ANTWORTE NUR ALS VALIDES JSON:
+{
+  "sections": [
+    {
+      "heading_de": "Ergänzung: Konkreter deutscher Titel der nachgelieferten Punkte",
+      "heading_vn": "Bổ sung: Tiêu đề tiếng Việt tương ứng",
+      "content_de": "100% vollständiger deutscher Inhalt der fehlenden Punkte (KEINE Kürzung, KEIN Englisch!)",
+      "content_vn": "Bản dịch tiếng Việt đầy đủ 100% + Lời giáo viên",
+      "diagram_json": null,
+      "video_keywords": [
+        {"label": "Video giải thích ngắn", "query": "deutsche YouTube Suchanfrage"}
+      ]
+    }
+  ]
+}`;
+
+      const result = await callGemini({
+        parts: [{ text: prompt }],
+        expectJson: true,
+        maxTokens: 5500,
+        temperature: 0.15,
+      });
       return res.status(200).json({ data: result });
     }
 
