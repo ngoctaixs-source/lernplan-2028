@@ -164,7 +164,11 @@ export default function LessonUpgradeModal({
   const [updateMode, setUpdateMode] = useState('rewrite');
   // 'merge' = Giữ nguyên cũ & chỉ thêm mới (bảo toàn SRS) | 'replace' = Tạo mới hoàn toàn | 'keep_only' = Không đụng từ/thẻ/test
   const [studyPackMode, setStudyPackMode] = useState(
-    vocabCount < 3 || cardCount < 3 || quizCount < 3 ? 'replace' : 'merge'
+    vocabCount < 3 || cardCount < 3 || quizCount < 3
+      ? 'replace'
+      : vocabCount >= 6 && cardCount >= 5 && quizCount >= 5
+      ? 'keep_only'
+      : 'merge'
   );
   const [reuseSavedPhotos, setReuseSavedPhotos] = useState(sourceImages.length > 0);
   const [keepOriginalTitle, setKeepOriginalTitle] = useState(true);
@@ -227,36 +231,26 @@ export default function LessonUpgradeModal({
     setStatusMsg('Đang gom dữ liệu hiện có của bài học...');
 
     try {
-      const textChunks = [];
+      const freshSourceChunks = [];
       const newlyArchivedPhotos = [];
 
-      // 1. Giữ ngữ cảnh bài cũ
       const existingSectionsDigest = sections
         .map((s, idx) => `### Mục ${idx + 1}: ${s.heading_de || ''}\n${s.content_de || ''}`)
         .join('\n\n')
         .trim();
 
-      if (updateMode === 'rewrite') {
-        textChunks.push(
-          `[BÀI HỌC HIỆN TẠI CẦN NÂNG CẤP LÊN CHUẨN GIÁO VIÊN IHK MỚI NHẤT]\nTiêu đề: ${lesson.title_de || ''}\nTổng quan: ${lesson.overview_de || ''}\n\n${existingSectionsDigest}`
-        );
-      } else if (existingSectionsDigest) {
-        textChunks.push(
-          `[BỐI CẢNH CÁC MỤC ĐÃ CÓ SẴN TRONG BÀI — CHỈ SOẠN PHẦN KIẾN THỨC / BÀI TẬP MỚI BỔ SUNG BÊN DƯỚI, KHÔNG LẶP LẠI PHẦN ĐÃ CÓ]:\n${existingSectionsDigest.slice(0, 2200)}`
-        );
-      }
-
-      // 2. Nếu bật đọc lại ảnh bản gốc đã lưu trong bài (OCR sắc nét lại bằng prompt mới nhất)
+      // 1. Đọc lại TOÀN BỘ ảnh bản gốc đã lưu trong bài (tối đa 10 trang) — NGUỒN SẠCH 100%, không bám theo bản tóm tắt cũ!
       if (updateMode === 'rewrite' && reuseSavedPhotos && sourceImages.length > 0) {
         const savedDataImgs = sourceImages
           .map((im, idx) => ({ ...im, parsed: parseDataUrl(im.url), idx }))
           .filter((im) => im.parsed)
-          .slice(0, 6);
+          .slice(0, 10);
 
+        let ocrSuccessCount = 0;
         for (let i = 0; i < savedDataImgs.length; i++) {
           const item = savedDataImgs[i];
-          setProgressPct(12 + Math.round(((i + 1) / Math.max(1, savedDataImgs.length)) * 24));
-          setStatusMsg(`Đang đọc lại OCR ${item.label || `Trang ${i + 1}`} (${i + 1}/${savedDataImgs.length})...`);
+          setProgressPct(10 + Math.round(((i + 1) / Math.max(1, savedDataImgs.length)) * 28));
+          setStatusMsg(`Đang đọc OCR sạch ${item.label || `Trang ${i + 1}`} (${i + 1}/${savedDataImgs.length})...`);
           try {
             const ocrRes = await callApiWithRetry(
               'ocr_pdf_page',
@@ -268,15 +262,19 @@ export default function LessonUpgradeModal({
               { onWait: (m) => setStatusMsg(m) }
             );
             if (ocrRes?.text) {
-              textChunks.push(`=== Ảnh bản gốc đã lưu (${item.label || `Trang ${i + 1}`}) ===\n${ocrRes.text}`);
+              ocrSuccessCount += 1;
+              freshSourceChunks.push(`=== Ảnh bản gốc (${item.label || `Trang ${i + 1}`}) ===\n${ocrRes.text}`);
             }
           } catch {
-            // tiếp tục với các nguồn còn lại nếu 1 ảnh bị lỗi
+            // tiếp tục với các trang còn lại
           }
+        }
+        if (savedDataImgs.length > 0 && ocrSuccessCount === 0 && !newPdfFile && newImages.length === 0 && !extraNote.trim()) {
+          throw new Error('AI Vision tạm thời không đọc được OCR từ ảnh gốc. Hãy thử lại sau vài giây.');
         }
       }
 
-      // 3. Nếu người dùng tải thêm file PDF mới (tối đa 10 trang bổ sung)
+      // 2. Nếu người dùng tải thêm file PDF mới (tối đa 10 trang)
       if (newPdfFile) {
         setStatusMsg(`Đang đọc file PDF mới "${newPdfFile.name}"...`);
         setProgressPct(38);
@@ -287,7 +285,7 @@ export default function LessonUpgradeModal({
 
         for (let p = 1; p <= pageCount; p++) {
           setStatusMsg(`Đang đọc & OCR trang ${p}/${pageCount} của file PDF mới...`);
-          setProgressPct(38 + Math.round((p / Math.max(1, pageCount)) * 22));
+          setProgressPct(38 + Math.round((p / Math.max(1, pageCount)) * 18));
           const page = await pdfDoc.getPage(p);
           const textContent = await page.getTextContent();
           let pageText = (textContent.items || [])
@@ -325,12 +323,12 @@ export default function LessonUpgradeModal({
           }
 
           if (pageText) {
-            textChunks.push(`=== Trang mới ${p} (${newPdfFile.name}) ===\n${pageText}`);
+            freshSourceChunks.push(`=== Trang mới ${p} (${newPdfFile.name}) ===\n${pageText}`);
           }
         }
       }
 
-      // 4. Nếu người dùng chọn thêm ảnh chụp mới
+      // 3. Nếu người dùng chọn thêm ảnh chụp mới
       if (newImages.length > 0) {
         for (let i = 0; i < newImages.length; i++) {
           const im = newImages[i];
@@ -350,7 +348,7 @@ export default function LessonUpgradeModal({
               { onWait: (m) => setStatusMsg(m) }
             );
             if (ocrRes?.text) {
-              textChunks.push(`=== Ảnh bổ sung ${i + 1} ===\n${ocrRes.text}`);
+              freshSourceChunks.push(`=== Ảnh bổ sung ${i + 1} ===\n${ocrRes.text}`);
             }
           } catch {
             // ignore
@@ -358,22 +356,45 @@ export default function LessonUpgradeModal({
         }
       }
 
-      // 5. Ghi chú / Yêu cầu cập nhật cụ thể của người dùng
+      // 4. Lắp nguồn sạch cho AI (CHỐNG NHIỄM BẢN TÓM TẮT CŨ!)
+      const textChunks = [];
+      if (updateMode === 'rewrite') {
+        if (freshSourceChunks.length > 0) {
+          // Có nguồn gốc sạch từ ảnh/PDF -> DÙNG 100% NGUỒN GỐC SẠCH, KHÔNG NHÉT BẢN CŨ BỊ THIẾU VÀO LÀM LỆCH AI!
+          textChunks.push(
+            `[TÀI LIỆU GỐC HOÀN CHỈNH CỦA BÀI "${lesson.title_de || ''}" — HÃY DỰNG LẠI ĐẦY ĐỦ 100% MỌI MỤC VÀ MỌI Ý TỪ NGUỒN GỐC NÀY, KHÔNG CẮT XÉN!]\n\n${freshSourceChunks.join('\n\n')}`
+          );
+        } else {
+          // Chỉ dùng bài cũ nếu bài không hề có ảnh gốc hay file mới
+          textChunks.push(
+            `[BÀI HỌC HIỆN TẠI CẦN NÂNG CẤP]\nTiêu đề: ${lesson.title_de || ''}\nTổng quan: ${lesson.overview_de || ''}\n\n${existingSectionsDigest}`
+          );
+        }
+      } else {
+        if (existingSectionsDigest) {
+          textChunks.push(
+            `[BỐI CẢNH CÁC MỤC ĐÃ CÓ SẴN — CHỈ SOẠN PHẦN MỚI BỔ SUNG BÊN DƯỚI, KHÔNG LẶP LẠI]:\n${existingSectionsDigest.slice(0, 2200)}`
+          );
+        }
+        textChunks.push(...freshSourceChunks);
+      }
+
       if (extraNote.trim()) {
         textChunks.push(`[YÊU CẦU / NỘI DUNG BỔ SUNG CỦA HỌC VIÊN]:\n${extraNote.trim()}`);
       }
 
       const finalRawText = textChunks.filter(Boolean).join('\n\n').trim();
+      const cleanSourceForAudit = freshSourceChunks.join('\n\n').trim();
       if (!finalRawText) {
         throw new Error('Không tìm thấy đủ nội dung để cập nhật bài học.');
       }
 
-      // PHASE 1: Chạy AI Giáo viên 70B chuẩn mới nhất
-      setProgressPct(66);
+      // PHASE 1: Chạy AI Giáo viên 70B bản Zero-Omission (đếm checklist tất cả mục 1..N trước khi soạn!)
+      setProgressPct(60);
       setStatusMsg(
         updateMode === 'rewrite'
-          ? 'Bước 1/2: Giáo viên AI 70B đang nâng cấp lại toàn bài (lý thuyết đầy đủ, đề gốc, giải chi tiết, LaTeX & Casio fx-580VN X)...'
-          : 'Bước 1/2: Giáo viên AI 70B đang soạn các mục kiến thức / bài tập mới để nối vào cuối bài...'
+          ? 'Bước 1/3: Giáo viên AI 70B đang dựng lại 100% bài học từ tài liệu gốc (chống cắt xén & 100% tiếng Đức)...'
+          : 'Bước 1/3: Giáo viên AI 70B đang soạn các mục kiến thức mới để nối vào cuối bài...'
       );
 
       const aiResult = await callApiWithRetry(
@@ -394,14 +415,62 @@ export default function LessonUpgradeModal({
         throw new Error('AI không trả về các mục bài học mới hợp lệ. Hãy thử lại.');
       }
 
-      // Gộp các mục nếu AI trả về > 1 lesson
-      const allNewSections = aiResult.lessons.flatMap((l) => (Array.isArray(l.sections) ? l.sections : []));
+      let allNewSections = aiResult.lessons.flatMap((l) => (Array.isArray(l.sections) ? l.sections : []));
+
+      // PHASE 1.5 (AUTO-AUDIT & AUTO-FILL): Tự động kiểm đếm đối chiếu với bản OCR gốc -> nếu sót BẤT KỲ ý nào lập tức tự vá bù!
+      if (updateMode === 'rewrite' && cleanSourceForAudit.length > 120) {
+        setProgressPct(74);
+        setStatusMsg('Bước 2/3: AI đang tự kiểm đếm đối chiếu 100% các mục so với ảnh bản gốc...');
+        try {
+          await sleep(1200);
+          const currentDigest = allNewSections
+            .map(
+              (s, idx) =>
+                `## ${idx + 1}. ${s.heading_de || ''}\n${s.content_de || ''}${
+                  s.diagram_json ? `\n[Diagramm JSON]: ${JSON.stringify(s.diagram_json)}` : ''
+                }`
+            )
+            .join('\n\n');
+          const audit = await callApiWithRetry(
+            'audit_lesson_completeness',
+            {
+              lessonTitle: keepOriginalTitle ? lesson.title_de : upgradedLesson.title_de || lesson.title_de,
+              sourceText: cleanSourceForAudit,
+              currentSectionsText: currentDigest,
+            },
+            { onWait: (m) => setStatusMsg(m) }
+          );
+
+          const missingItems = Array.isArray(audit?.missing_items) ? audit.missing_items : [];
+          if (audit && audit.is_complete === false && missingItems.length > 0) {
+            const missingNames = missingItems.map((m) => m.heading_de).filter(Boolean).slice(0, 4).join(', ');
+            setProgressPct(80);
+            setStatusMsg(`Phát hiện còn thiếu ${missingItems.length} ý (${missingNames}) → Đang tự động vá bù 100%...`);
+            await sleep(1500);
+            const fillRes = await callApiWithRetry(
+              'fill_missing_sections',
+              {
+                lessonTitle: keepOriginalTitle ? lesson.title_de : upgradedLesson.title_de || lesson.title_de,
+                sourceText: cleanSourceForAudit,
+                existingHeadings: allNewSections.map((s) => s.heading_de || ''),
+                missingItems,
+              },
+              { onWait: (m) => setStatusMsg(m) }
+            );
+            if (Array.isArray(fillRes?.sections) && fillRes.sections.length > 0) {
+              allNewSections = [...allNewSections, ...fillRes.sections];
+            }
+          }
+        } catch {
+          // Nếu bước kiểm đếm lỗi tạm thời vẫn giữ nguyên toàn bộ kết quả Phase 1
+        }
+      }
       let studyPack = null;
 
       // PHASE 2: Nâng cấp / bổ sung Từ vựng, Flashcards & Bài Test nếu được chọn
       if (studyPackMode !== 'keep_only') {
         setProgressPct(84);
-        setStatusMsg('Bước 2/2: Đang cập nhật trọn bộ Từ vựng IHK, Flashcards & Câu hỏi Bài Test...');
+        setStatusMsg('Bước 3/3: Đang cập nhật trọn bộ Từ vựng IHK, Flashcards & Câu hỏi Bài Test...');
         await sleep(2000);
         const sectionsDigestForPack = allNewSections
           .map((s) => `## ${s.heading_de || ''}\n${s.content_de || ''}\n${s.content_vn || ''}`)
