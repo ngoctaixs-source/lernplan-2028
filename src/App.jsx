@@ -77,6 +77,7 @@ import SearchModal from './components/SearchModal';
 import SettingsView from './components/SettingsView';
 import SectionAiChat from './components/SectionAiChat';
 import LessonUpgradeModal from './components/LessonUpgradeModal';
+import BatchAuditModal from './components/BatchAuditModal';
 
 const LOCAL_PREFS_KEY = 'lernplan2028_prefs_v2';
 const LOCAL_GUEST_KEY = 'lernplan2028_guest_v2';
@@ -288,6 +289,7 @@ export default function App() {
   const [showSearchModal, setShowSearchModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [showUpgradeLessonModal, setShowUpgradeLessonModal] = useState(false);
+  const [showBatchAuditModal, setShowBatchAuditModal] = useState(false);
 
   // Active lesson state
   const [activeLessonId, setActiveLessonId] = useState(null);
@@ -444,6 +446,7 @@ export default function App() {
       setBoardLightboxIndex((prev) => (ov === 'lightbox' ? (prev ?? 0) : null));
       setShowImportModal(ov === 'import');
       setShowUpgradeLessonModal(ov === 'upgrade');
+      setShowBatchAuditModal(ov === 'batchAudit');
       setShowSearchModal(ov === 'search');
       setShowAuthModal(ov === 'auth');
       setMobileMenuOpen(ov === 'menu');
@@ -531,7 +534,7 @@ export default function App() {
       }
       if (e.key === 'Escape') {
         if (boardLightboxIndex !== null) return; // Lightbox tự xử lý Esc
-        if (showImportModal || showUpgradeLessonModal) return; // Modal tự xử lý Esc
+        if (showImportModal || showUpgradeLessonModal || showBatchAuditModal) return; // Modal tự xử lý Esc
         if (wordLookup) {
           e.preventDefault();
           setWordLookup(null);
@@ -549,7 +552,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [boardLightboxIndex, wordLookup, mobileMenuOpen, showSearchModal, showAuthModal, showImportModal, showUpgradeLessonModal]);
+  }, [boardLightboxIndex, wordLookup, mobileMenuOpen, showSearchModal, showAuthModal, showImportModal, showUpgradeLessonModal, showBatchAuditModal]);
 
   // Bấm vào khoảng trống bên ngoài bảng Tra từ điển (WordPopover) -> tự đóng gọn
   useEffect(() => {
@@ -579,7 +582,7 @@ export default function App() {
   useEffect(() => {
     const onTouchStart = (e) => {
       if (e.touches.length !== 1) return;
-      if (boardLightboxIndex !== null || showImportModal || showUpgradeLessonModal || showSearchModal || showAuthModal) {
+      if (boardLightboxIndex !== null || showImportModal || showUpgradeLessonModal || showBatchAuditModal || showSearchModal || showAuthModal) {
         return;
       }
       const t = e.touches[0];
@@ -630,7 +633,7 @@ export default function App() {
       window.removeEventListener('touchmove', onTouchMove);
       window.removeEventListener('touchend', onTouchEnd);
     };
-  }, [view, mobileMenuOpen, boardLightboxIndex, showImportModal, showUpgradeLessonModal, showSearchModal, showAuthModal]);
+  }, [view, mobileMenuOpen, boardLightboxIndex, showImportModal, showUpgradeLessonModal, showBatchAuditModal, showSearchModal, showAuthModal]);
 
   // Tô đen bất kỳ đoạn chữ nào trong phần bài học -> hiện nút nổi "↳ Hỏi Gia sư AI" giống Gemini
   useEffect(() => {
@@ -1594,6 +1597,7 @@ ${cleanReply}`;
     studyPack = null,
     newlyArchivedPhotos = [],
     addedSourceFiles = [],
+    silent = false,
   }) => {
     if (!supabase || !isAdmin) throw new Error('Chỉ Admin mới có quyền cập nhật bài học.');
     const targetLesson = lessons.find((l) => l.id === lessonId);
@@ -1887,17 +1891,19 @@ ${item.text}`
       }
     }
 
-    setOpenExplainIds({});
-    await loadCurriculum();
-    const extraSummary =
-      studyPackMode === 'keep_only'
-        ? ''
-        : ` · +${addedVocab} từ, +${addedCards} thẻ, +${addedQuiz} câu test`;
-    showToast(
-      updateMode === 'rewrite'
-        ? `Đã nâng cấp bài học lên chuẩn AI mới nhất (${incomingSections.length} mục${extraSummary})!`
-        : `Đã nối thêm ${incomingSections.length} mục mới vào cuối bài${extraSummary}!`
-    );
+    if (!silent) {
+      setOpenExplainIds({});
+      await loadCurriculum();
+      const extraSummary =
+        studyPackMode === 'keep_only'
+          ? ''
+          : ` · +${addedVocab} từ, +${addedCards} thẻ, +${addedQuiz} câu test`;
+      showToast(
+        updateMode === 'rewrite'
+          ? `Đã nâng cấp bài học lên chuẩn AI mới nhất (${incomingSections.length} mục${extraSummary})!`
+          : `Đã nối thêm ${incomingSections.length} mục mới vào cuối bài${extraSummary}!`
+      );
+    }
   };
 
   // ==================== ADMIN: QUẢN LÝ MÔN HỌC CHUẨN (TẠO, SỬA, GỘP, SẮP XẾP, XÓA) ====================
@@ -2885,6 +2891,13 @@ ${item.text}`
                 <div className="flex flex-wrap items-center gap-2">
                   {isAdmin && (
                     <>
+                      <button
+                        onClick={() => openOverlay('batchAudit', () => setShowBatchAuditModal(true))}
+                        title="Tự động quét 100% bài học đối chiếu với ảnh bản gốc và tự vá mọi bài thiếu / dính tiếng Anh"
+                        className="px-3 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-extrabold rounded-xl flex items-center gap-1.5 shadow-sm transition"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" /> Quét & Vá tự động
+                      </button>
                       <button
                         onClick={() => {
                           setShowPresetSubjects((v) => !v);
@@ -4745,6 +4758,21 @@ ${item.text}`
           quizCount={activeQuiz.length}
           onClose={() => closeOverlay('upgrade', () => setShowUpgradeLessonModal(false))}
           onApplyUpgrade={handleApplyLessonUpgrade}
+        />
+      )}
+
+      {showBatchAuditModal && isAdmin && (
+        <BatchAuditModal
+          subjects={subjects}
+          lessons={lessons}
+          sections={sections}
+          vocabularies={vocabularies}
+          flashcards={flashcards}
+          quizQuestions={quizQuestions}
+          onApplyLessonUpgrade={handleApplyLessonUpgrade}
+          onReloadCurriculum={loadCurriculum}
+          onOpenLesson={(lid) => openLesson(lid, 'study')}
+          onClose={() => closeOverlay('batchAudit', () => setShowBatchAuditModal(false))}
         />
       )}
 
