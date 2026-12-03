@@ -775,6 +775,64 @@ export default function ImportModal({
     setStatusMsg('');
   };
 
+  // ==================== PHASE 1.5 HELPER: KIỂM ĐẾM ĐỐI CHIẾU & TỰ ĐỘNG VÁ BÙ Ý THIẾU ====================
+  const ensureLessonsComplete = async (aiResult, sourceText, onStepLabel) => {
+    if (!aiResult || !Array.isArray(aiResult.lessons) || !sourceText || sourceText.trim().length < 120) {
+      return aiResult;
+    }
+    for (let idx = 0; idx < aiResult.lessons.length; idx++) {
+      const les = aiResult.lessons[idx];
+      if (!Array.isArray(les.sections) || les.sections.length === 0) continue;
+      if (onStepLabel) {
+        onStepLabel(`Bước 2/3: AI đang đối chiếu kiểm đếm 100% các mục so với tài liệu gốc cho "${les.title_de || 'bài học'}"...`);
+      }
+      try {
+        await sleep(1200);
+        const currentDigest = les.sections
+          .map(
+            (s, si) =>
+              `## ${si + 1}. ${s.heading_de || ''}\n${s.content_de || ''}${
+                s.diagram_json ? `\n[Diagramm JSON]: ${JSON.stringify(s.diagram_json)}` : ''
+              }`
+          )
+          .join('\n\n');
+        const audit = await callApiWithRetry(
+          'audit_lesson_completeness',
+          {
+            lessonTitle: les.title_de || '',
+            sourceText,
+            currentSectionsText: currentDigest,
+          },
+          { onWait: (m) => onStepLabel && onStepLabel(m) }
+        );
+        const missingItems = Array.isArray(audit?.missing_items) ? audit.missing_items : [];
+        if (audit && audit.is_complete === false && missingItems.length > 0) {
+          const names = missingItems.map((m) => m.heading_de).filter(Boolean).slice(0, 4).join(', ');
+          if (onStepLabel) {
+            onStepLabel(`Phát hiện sót ${missingItems.length} ý (${names}) → Đang tự động vá bù 100%...`);
+          }
+          await sleep(1500);
+          const fillRes = await callApiWithRetry(
+            'fill_missing_sections',
+            {
+              lessonTitle: les.title_de || '',
+              sourceText,
+              existingHeadings: les.sections.map((s) => s.heading_de || ''),
+              missingItems,
+            },
+            { onWait: (m) => onStepLabel && onStepLabel(m) }
+          );
+          if (Array.isArray(fillRes?.sections) && fillRes.sections.length > 0) {
+            les.sections = [...les.sections, ...fillRes.sections];
+          }
+        }
+      } catch {
+        // Nếu kiểm đếm gặp lỗi mạng tạm thời vẫn giữ nguyên toàn bộ kết quả Phase 1
+      }
+    }
+    return aiResult;
+  };
+
   // ==================== PHASE 2 HELPER: TẠO ĐẦY ĐỦ TỪ VỰNG (8-12), FLASHCARDS (6-8) & BÀI TEST (6-8) ====================
   const enrichLessonsWithStudyPack = async (aiResult, onStepLabel) => {
     if (!aiResult || !Array.isArray(aiResult.lessons)) return aiResult;
@@ -798,7 +856,7 @@ export default function ImportModal({
       if (!sectionsText) continue;
 
       if (onStepLabel) {
-        onStepLabel(`Bước 2/2: Đang tạo trọn bộ 8–12 Từ vựng, Flashcards & Bài Test cho "${les.title_de || 'bài học'}"...`);
+        onStepLabel(`Bước 3/3: Đang tạo trọn bộ 8–12 Từ vựng, Flashcards & Bài Test cho "${les.title_de || 'bài học'}"...`);
       }
 
       try {
@@ -946,6 +1004,17 @@ export default function ImportModal({
           aiResult.existing_subject_id = selectedSubjectId;
         }
 
+        // GIAI ĐOẠN 1.5: Kiểm đếm đối chiếu với bản OCR gốc -> tự động vá bù nếu sót bất kỳ ý nào
+        await ensureLessonsComplete(aiResult, combinedText, (stepLabel) => {
+          setBatchProgress({
+            current: i + 1,
+            total: chosen.length,
+            label: stepLabel,
+            doneCount: totalLessonsCreated,
+            failList: [...failList],
+          });
+        });
+
         // GIAI ĐOẠN 2: Tự động tạo đầy đủ 8-12 Từ vựng, 6-8 Flashcards & 6-8 câu Bài Test từ bài vừa giảng
         await enrichLessonsWithStudyPack(aiResult, (stepLabel) => {
           setBatchProgress({
@@ -1046,7 +1115,7 @@ export default function ImportModal({
         }
       }
 
-      setStatusMsg('Bước 1/2: Giáo viên AI đang trích đầy đủ kiến thức & đề bài gốc, dịch tiếng Việt, phân tích đề và giảng chi tiết từng bước...');
+      setStatusMsg('Bước 1/3: Giáo viên AI đang trích đầy đủ kiến thức & đề bài gốc, dịch tiếng Việt, phân tích đề và giảng chi tiết từng bước...');
       const aiResult = await callApiWithRetry(
         'import_onenote',
         {
@@ -1063,6 +1132,10 @@ export default function ImportModal({
       if (selectedSubjectId && aiResult) {
         aiResult.existing_subject_id = selectedSubjectId;
       }
+
+      await ensureLessonsComplete(aiResult, finalRawText, (stepLabel) => {
+        setStatusMsg(stepLabel);
+      });
 
       await enrichLessonsWithStudyPack(aiResult, (stepLabel) => {
         setStatusMsg(stepLabel);
