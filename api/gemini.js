@@ -7,12 +7,24 @@ const GROQ_INSTANT_MODELS = [
   'meta-llama/llama-4-scout-17b-16e-instruct',
   'llama-3.3-70b-versatile',
 ];
-// - TEXT: dành cho phân tích bài học, lọc PDF, tạo flashcard/test chuẩn IHK
+// - STRONG LOCK (Miễn phí chất lượng cao nhất): KHÓA CỨNG chỉ chạy Llama 3.3 70B, TUYỆT ĐỐI KHÔNG tự tụt xuống 17B/8B/Flash-Lite!
+const GROQ_STRONG_MODELS = [
+  'llama-3.3-70b-versatile',
+];
+// - TEXT (Cho việc phụ như lọc trang PDF, trích thêm từ vựng/flashcard): ưu tiên 70B
 const GROQ_TEXT_MODELS = [
   'llama-3.3-70b-versatile',
   'meta-llama/llama-4-maverick-17b-128e-instruct',
   'meta-llama/llama-4-scout-17b-16e-instruct',
-  'llama-3.1-8b-instant',
+];
+// - PAID REASONING (Trả phí cực rẻ — CHỈ dùng cho Chấm bài tự luận & Bài toán Kế toán/Tài chính!)
+const OPENAI_REASONING_MODELS = [
+  'o4-mini',
+  'gpt-4.1-mini',
+];
+const DEEPSEEK_REASONING_MODELS = [
+  'deepseek-reasoner',
+  'deepseek-chat',
 ];
 const GROQ_VISION_MODELS = [
   'meta-llama/llama-4-scout-17b-16e-instruct',
@@ -205,6 +217,7 @@ async function callGroq({
   chatMessages = null,
   expectJson = true,
   preferReasoning = false,
+  strictStrong = false,
   instant = false,
   maxTokens = 8000,
   temperature = null,
@@ -222,6 +235,8 @@ async function callGroq({
     ? GROQ_VISION_MODELS
     : instant
     ? GROQ_INSTANT_MODELS
+    : strictStrong
+    ? GROQ_STRONG_MODELS
     : GROQ_TEXT_MODELS;
 
   const now = Date.now();
@@ -230,22 +245,22 @@ async function callGroq({
   const primaryOrder = [...ready, ...cooling];
 
   const reqOpts = {
-    timeoutMs: instant ? 10000 : 45000,
+    timeoutMs: instant ? 10000 : 48000,
     maxTokens: instant ? Math.min(maxTokens, 750) : maxTokens,
-    temperature: temperature !== null ? temperature : instant ? 0.1 : 0.25,
+    temperature: temperature !== null ? temperature : instant ? 0.1 : strictStrong ? 0.1 : 0.25,
     chatMessages,
   };
 
   const errors = [];
   // 1. Gọi thẳng danh sách model ưu tiên (0ms trễ tìm model!)
-  for (const model of primaryOrder.slice(0, 3)) {
+  for (const model of primaryOrder.slice(0, strictStrong && !hasImages ? 1 : 3)) {
     const res = await requestGroqModel(groqKey, model, parts, expectJson, reqOpts);
     if (res.ok) return { ok: true, data: res.data, model: res.model };
     errors.push(res.error);
   }
 
-  // 2. Chỉ dò thêm model trên tài khoản nếu tất cả model chính thất bại
-  if (!hasImages && !instant) {
+  // 2. Khi strictStrong = true: TUYỆT ĐỐI KHÔNG tự dò/tụt xuống model nhỏ yếu!
+  if (!hasImages && !instant && !strictStrong) {
     const discovered = await discoverGroqModels(groqKey);
     const extras = discovered.filter((m) => !preferred.includes(m));
     for (const model of extras.slice(0, 2)) {
@@ -418,31 +433,352 @@ async function requestGeminiModel(apiKey, model, parts, expectJson, timeoutMs = 
   }
 }
 
-async function callGemini({
+
+// =============================================================================
+// BỘ NHẬN DIỆN THÔNG MINH: CHỈ BẬT AI TRẢ PHÍ KHI BÀI CÓ TÍNH TOÁN / KẾ TOÁN / TÀI CHÍNH
+// (Tiết kiệm 70-80% chi phí — 5€ dùng thoải mái cả nửa năm đến 1 năm!)
+// =============================================================================
+function isMathOrAccountingContent(text = '', subjectHint = '') {
+  const sub = String(subjectHint || '').toLowerCase();
+  const body = String(text || '');
+  // Môn Kế toán (RW) hoặc Đầu tư & Tài chính (IuF) -> luôn ưu tiên AI Reasoning tính chuẩn tuyệt đối
+  if (/\b(rw|rechnungswesen|iuf|investition|finanzierung|buchführung|kostenrechnung|kalkulation)\b/i.test(sub)) {
+    return true;
+  }
+  const strongAccountingRe =
+    /\b(bilanz|guv|t-konto|t-konten|buchungssatz|buchungssätze|soll\s+an\s+haben|deckungsgrad|anlagendeckung|liquidität|cash\s*ratio|quick\s*ratio|rentabilität|deckungsbeitrag|break-even|gewinnrücklage|abschreibung|afa|umsatzsteuer|vorsteuer|dreisatz|zinsrechnung|tilgung|bemessungsgrundlage|verwerterabgabe|bundeszuschuss|handelskalkulation|zuschlagskalkulation|preiselastizität)\b/i;
+  if (strongAccountingRe.test(body)) {
+    return true;
+  }
+  const calcTaskRe = /\b(berechnen\s+sie|ermitteln\s+sie|rechenweg|formel|casio|t-konto|saldo|netto|brutto|prozent|€|eur)\b/i;
+  const numberMatches = body.match(/\d[\d.,]*\s*(?:€|%|mio\.?|tsd\.?|stk\.?|stück)/gi) || [];
+  return calcTaskRe.test(body) && numberMatches.length >= 2;
+}
+
+// =============================================================================
+// PAID ENGINE 1: OPENAI (o4-mini / gpt-4.1-mini) — CHUẨN TOÁN & KẾ TOÁN IHK ĐỨC
+// =============================================================================
+async function requestOpenAIModel(
+  openaiKey,
+  model,
+  parts,
+  expectJson,
+  { timeoutMs = 52000, maxTokens = 8000, temperature = 0.2, chatMessages = null } = {}
+) {
+  const url = 'https://api.openai.com/v1/chat/completions';
+  const isReasoningModel = /^o[134]|^gpt-5/i.test(model);
+
+  const messages =
+    Array.isArray(chatMessages) && chatMessages.length > 0
+      ? chatMessages
+      : [
+          ...(expectJson
+            ? [{ role: 'system', content: 'Respond with valid JSON only. No markdown fences or extra text.' }]
+            : []),
+          { role: 'user', content: partsToOpenAIContent(parts) },
+        ];
+
+  const buildBody = (useJsonFormat) => {
+    const payload = {
+      model,
+      messages,
+      ...(useJsonFormat ? { response_format: { type: 'json_object' } } : {}),
+    };
+    if (isReasoningModel) {
+      // Reasoning tokens của o4-mini tính chung vào max_completion_tokens -> cộng dư 4500 token để không bị cắt JSON
+      payload.max_completion_tokens = Math.min(16000, Math.max(maxTokens + 4500, 10000));
+      payload.reasoning_effort = 'medium';
+    } else {
+      payload.max_completion_tokens = maxTokens;
+      payload.temperature = temperature;
+    }
+    return payload;
+  };
+
+  const attempt = async (useJsonFormat) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${openaiKey}`,
+        },
+        body: JSON.stringify(buildBody(useJsonFormat)),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      const data = await res.json().catch(() => ({}));
+      return { res, data };
+    } catch (err) {
+      clearTimeout(timer);
+      return { netErr: err };
+    }
+  };
+
+  let { res, data, netErr } = await attempt(expectJson);
+  if (netErr) {
+    return { ok: false, error: `[OpenAI/${model}] Lỗi mạng/timeout: ${netErr.message}` };
+  }
+
+  if (!res.ok && res.status === 400 && expectJson && /json|response_format|reasoning_effort/i.test(data?.error?.message || '')) {
+    const retry = await attempt(false);
+    if (retry.netErr) {
+      return { ok: false, error: `[OpenAI/${model}] Lỗi mạng/timeout: ${retry.netErr.message}` };
+    }
+    res = retry.res;
+    data = retry.data;
+  }
+
+  if (!res.ok) {
+    const msg = data?.error?.message || `HTTP ${res.status}`;
+    if (res.status === 404) modelCooldown.set(`openai:${model}`, Date.now() + 30 * 60 * 1000);
+    else if (res.status === 429) modelCooldown.set(`openai:${model}`, Date.now() + 2 * 60 * 1000);
+    else if (res.status === 401 || res.status === 402) modelCooldown.set(`openai:${model}`, Date.now() + 10 * 60 * 1000);
+    return { ok: false, error: `[OpenAI/${model}] (${res.status}): ${msg}` };
+  }
+
+  const text = (data?.choices?.[0]?.message?.content || '').trim();
+  if (!text) {
+    return { ok: false, error: `[OpenAI/${model}] Trả về nội dung trống.` };
+  }
+  if (!expectJson) return { ok: true, data: text, model: `openai/${model}` };
+
+  try {
+    return { ok: true, data: JSON.parse(cleanJsonString(text)), model: `openai/${model}` };
+  } catch {
+    return { ok: false, error: `[OpenAI/${model}] JSON chưa chuẩn hoặc bị cắt.` };
+  }
+}
+
+async function callOpenAI({ parts = [], chatMessages = null, expectJson = true, maxTokens = 8000, temperature = 0.2 }) {
+  const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
+  if (!openaiKey) return { ok: false, errors: [] };
+
+  const now = Date.now();
+  const ready = OPENAI_REASONING_MODELS.filter((m) => (modelCooldown.get(`openai:${m}`) || 0) <= now);
+  const cooling = OPENAI_REASONING_MODELS.filter((m) => (modelCooldown.get(`openai:${m}`) || 0) > now);
+  const order = [...ready, ...cooling];
+
+  const errors = [];
+  for (const model of order) {
+    const res = await requestOpenAIModel(openaiKey, model, parts, expectJson, {
+      timeoutMs: 52000,
+      maxTokens,
+      temperature: temperature !== null ? temperature : 0.2,
+      chatMessages,
+    });
+    if (res.ok) return { ok: true, data: res.data, model: res.model };
+    errors.push(res.error);
+  }
+  return { ok: false, errors };
+}
+
+// =============================================================================
+// PAID ENGINE 2 (TÙY CHỌN): DEEPSEEK (deepseek-reasoner / deepseek-chat)
+// =============================================================================
+function flattenChatForDeepSeek(messages) {
+  // DeepSeek chỉ nhận text thuần (không nhận image_url) và tránh 2 tin cùng role liên tiếp
+  const out = [];
+  for (const m of messages) {
+    let text = '';
+    if (Array.isArray(m.content)) {
+      text = m.content.map((c) => (c.type === 'text' ? c.text || '' : '[Ảnh đính kèm]')).join('\n').trim();
+    } else {
+      text = String(m.content || '').trim();
+    }
+    if (!text) continue;
+    if (out.length > 0 && out[out.length - 1].role === m.role) {
+      out[out.length - 1].content += `\n\n${text}`;
+    } else {
+      out.push({ role: m.role, content: text });
+    }
+  }
+  return out;
+}
+
+async function requestDeepSeekModel(
+  dsKey,
+  model,
+  parts,
+  expectJson,
+  { timeoutMs = 52000, maxTokens = 8000, temperature = 0.2, chatMessages = null } = {}
+) {
+  const url = 'https://api.deepseek.com/chat/completions';
+  const isReasoner = /reasoner/i.test(model);
+
+  const rawMessages =
+    Array.isArray(chatMessages) && chatMessages.length > 0
+      ? chatMessages
+      : [
+          ...(expectJson
+            ? [{ role: 'system', content: 'Respond with valid JSON only. No markdown fences or extra text.' }]
+            : []),
+          { role: 'user', content: parts.map((p) => p.text || '').join('\n\n') },
+        ];
+
+  const messages = flattenChatForDeepSeek(rawMessages);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const body = {
+      model,
+      messages,
+      max_tokens: Math.min(8000, maxTokens),
+      ...(!isReasoner ? { temperature } : {}),
+      ...(expectJson && !isReasoner ? { response_format: { type: 'json_object' } } : {}),
+    };
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${dsKey}`,
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = data?.error?.message || `HTTP ${res.status}`;
+      if (res.status === 429 || res.status === 402) modelCooldown.set(`ds:${model}`, Date.now() + 3 * 60 * 1000);
+      return { ok: false, error: `[DeepSeek/${model}] (${res.status}): ${msg}` };
+    }
+    const text = (data?.choices?.[0]?.message?.content || '').trim();
+    if (!text) return { ok: false, error: `[DeepSeek/${model}] Trả về nội dung trống.` };
+    if (!expectJson) return { ok: true, data: text, model: `deepseek/${model}` };
+    try {
+      return { ok: true, data: JSON.parse(cleanJsonString(text)), model: `deepseek/${model}` };
+    } catch {
+      return { ok: false, error: `[DeepSeek/${model}] JSON chưa chuẩn hoặc bị cắt.` };
+    }
+  } catch (err) {
+    clearTimeout(timer);
+    return { ok: false, error: `[DeepSeek/${model}] Lỗi mạng/timeout: ${err.message}` };
+  }
+}
+
+async function callDeepSeek({ parts = [], chatMessages = null, expectJson = true, maxTokens = 8000, temperature = 0.2 }) {
+  const dsKey = (process.env.DEEPSEEK_API_KEY || '').trim();
+  if (!dsKey) return { ok: false, errors: [] };
+
+  const hasImagesInParts = Array.isArray(parts) && parts.some((p) => p.inlineData?.data);
+  const hasImagesInChat =
+    Array.isArray(chatMessages) &&
+    chatMessages.some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === 'image_url'));
+  if (hasImagesInParts || hasImagesInChat) {
+    // DeepSeek text API không hỗ trợ đọc ảnh trực tiếp -> nhường OpenAI hoặc Groq Vision
+    return { ok: false, errors: [] };
+  }
+
+  const now = Date.now();
+  const ready = DEEPSEEK_REASONING_MODELS.filter((m) => (modelCooldown.get(`ds:${m}`) || 0) <= now);
+  const cooling = DEEPSEEK_REASONING_MODELS.filter((m) => (modelCooldown.get(`ds:${m}`) || 0) > now);
+  const order = [...ready, ...cooling];
+
+  const errors = [];
+  for (const model of order) {
+    const res = await requestDeepSeekModel(dsKey, model, parts, expectJson, {
+      timeoutMs: 52000,
+      maxTokens,
+      temperature: temperature !== null ? temperature : 0.2,
+      chatMessages,
+    });
+    if (res.ok) return { ok: true, data: res.data, model: res.model };
+    errors.push(res.error);
+  }
+  return { ok: false, errors };
+}
+
+function attachModelMeta(data, modelName) {
+  if (data && typeof data === 'object' && !Array.isArray(data)) {
+    return { ...data, _model: modelName || '' };
+  }
+  return data;
+}
+
+async function callGeminiWithMeta({
   parts = [],
   chatMessages = null,
   expectJson = true,
   preferReasoning = false,
+  strictStrong = false,
   instant = false,
   maxTokens = 8000,
   temperature = null,
 }) {
+  const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
+  const dsKey = (process.env.DEEPSEEK_API_KEY || '').trim();
   const groqKey = (process.env.GROQ_API_KEY || '').trim();
   const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
   const errorLog = [];
 
-  if (!groqKey && !geminiKey) {
-    throw new Error('Thiếu biến môi trường GROQ_API_KEY hoặc GEMINI_API_KEY trên Vercel.');
+  if (!openaiKey && !dsKey && !groqKey && !geminiKey) {
+    throw new Error('Thiếu API Key trên Vercel (cần ít nhất GROQ_API_KEY, OPENAI_API_KEY hoặc DEEPSEEK_API_KEY).');
   }
 
-  // 1. Ưu tiên Groq (nhanh, ổn định, không bị 503)
+  // 0. NẾU ĐÃ GẮN KEY TRẢ PHÍ (OpenAI/DeepSeek) VÀ LÀ TÁC VỤ KHÓ -> CHẠY THẲNG REASONING!
+  if (preferReasoning && !instant) {
+    if (openaiKey) {
+      const oaiRes = await callOpenAI({ parts, chatMessages, expectJson, maxTokens, temperature });
+      if (oaiRes.ok) return { data: oaiRes.data, model: oaiRes.model };
+      errorLog.push(...oaiRes.errors);
+    }
+    if (dsKey) {
+      const dsRes = await callDeepSeek({ parts, chatMessages, expectJson, maxTokens, temperature });
+      if (dsRes.ok) return { data: dsRes.data, model: dsRes.model };
+      errorLog.push(...dsRes.errors);
+    }
+  }
+
+  // 1. Groq MIỄN PHÍ (Khi strictStrong = true: KHÓA CỨNG chỉ chạy Llama 3.3 70B, không tụt xuống 17B/8B!)
   if (groqKey) {
-    const groqRes = await callGroq({ parts, chatMessages, expectJson, preferReasoning, instant, maxTokens, temperature });
-    if (groqRes.ok) return groqRes.data;
+    const groqRes = await callGroq({
+      parts,
+      chatMessages,
+      expectJson,
+      preferReasoning,
+      strictStrong,
+      instant,
+      maxTokens,
+      temperature,
+    });
+    if (groqRes.ok) return { data: groqRes.data, model: groqRes.model };
     errorLog.push(...groqRes.errors);
   }
 
-  // 2. Dự phòng Google Gemini
+  // 2. Nếu Groq quá tải tạm thời & có gắn OpenAI/DeepSeek -> dùng làm phao cứu sinh chất lượng cao
+  if (!instant && !preferReasoning) {
+    if (openaiKey) {
+      const oaiRes = await callOpenAI({ parts, chatMessages, expectJson, maxTokens, temperature });
+      if (oaiRes.ok) return { data: oaiRes.data, model: oaiRes.model };
+      errorLog.push(...oaiRes.errors);
+    }
+    if (dsKey) {
+      const dsRes = await callDeepSeek({ parts, chatMessages, expectJson, maxTokens, temperature });
+      if (dsRes.ok) return { data: dsRes.data, model: dsRes.model };
+      errorLog.push(...dsRes.errors);
+    }
+  }
+
+  // 3. CHỐNG TỤT XUỐNG GEMINI FLASH / FLASH-LITE YẾU:
+  // Nếu strictStrong = true và đã cấu hình Groq -> TUYỆT ĐỐI KHÔNG tự rớt xuống Gemini Flash-Lite miễn phí!
+  // Trả lỗi 429 rõ ràng để giao diện tự nghỉ 6-12 giây rồi gọi lại đúng Llama 3.3 70B!
+  if (strictStrong && groqKey) {
+    const detail = errorLog.slice(0, 2).join(' | ');
+    const isRateLimit = /429|rate.?limit|tokens per|requests per/i.test(detail);
+    const lockErr = new Error(
+      isRateLimit
+        ? `Llama 3.3 70B tạm chạm nhịp giới hạn tốc độ (429) — ĐÃ KHÓA không hạ xuống model yếu để giữ độ chính xác. Chi tiết: ${detail}`
+        : `Llama 3.3 70B tạm lỗi — ĐÃ KHÓA không hạ xuống model yếu. Chi tiết: ${detail}`
+    );
+    if (isRateLimit) lockErr.statusCode = 429;
+    throw lockErr;
+  }
+
+  // 4. Dự phòng Gemini (chỉ cho các tác vụ nhẹ như tra từ điển / OCR / lọc trang nếu không có Groq)
   if (geminiKey) {
     const preferred = preferReasoning ? GEMINI_REASONING_MODELS : GEMINI_LITE_MODELS;
     const now = Date.now();
@@ -459,7 +795,7 @@ async function callGemini({
         instant ? 12000 : 45000,
         chatMessages
       );
-      if (res.ok) return res.data;
+      if (res.ok) return { data: res.data, model: `gemini/${res.model}` };
       errorLog.push(res.error);
     }
   }
@@ -467,6 +803,10 @@ async function callGemini({
   throw new Error(`Không gọi được AI. Chi tiết: ${errorLog.slice(0, 3).join(' | ')}`);
 }
 
+async function callGemini(opts) {
+  const { data, model } = await callGeminiWithMeta(opts);
+  return attachModelMeta(data, model);
+}
 
 // Dự phòng siêu tốc (Google Translate miễn phí) khi Groq/Gemini bị quá tải 429 lúc tra từ
 async function fallbackQuickTranslate(text, sl = 'de', tl = 'vi') {
@@ -489,15 +829,22 @@ async function fallbackQuickTranslate(text, sl = 'de', tl = 'vi') {
 export default async function handler(req, res) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
 
-  // Health-check: mở https://lernplan-2028.vercel.app/api/gemini để kiểm tra Groq + tốc độ phản hồi
+  // Health-check: mở https://lernplan-2028.vercel.app/api/gemini để kiểm tra cả AI Miễn phí (Groq) lẫn AI Trả phí (OpenAI/DeepSeek)
   if (req.method === 'GET') {
+    const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
+    const dsKey = (process.env.DEEPSEEK_API_KEY || '').trim();
     const groqKey = (process.env.GROQ_API_KEY || '').trim();
     const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
     const t0 = Date.now();
     const report = {
       ok: false,
-      activeEngine: null,
+      strictQualityLock: true,
+      lockedFreeStrongModel: groqKey ? 'groq/llama-3.3-70b-versatile (KHÔNG hạ xuống 17B/8B/Flash-Lite)' : null,
+      activeFreeEngine: null,
+      activePaidReasoningEngine: null,
       latencyMs: null,
+      openaiConfigured: Boolean(openaiKey),
+      deepseekConfigured: Boolean(dsKey),
       groqConfigured: Boolean(groqKey),
       geminiConfigured: Boolean(geminiKey),
     };
@@ -510,7 +857,40 @@ export default async function handler(req, res) {
         : { ok: false, errors: groqRes.errors };
       if (groqRes.ok) {
         report.ok = true;
-        report.activeEngine = groqRes.model;
+        report.activeFreeEngine = groqRes.model;
+      }
+    }
+
+    if (openaiKey) {
+      // Probe nhẹ bằng gpt-4.1-mini (~5 tokens, gần như 0.000002€) để xác nhận key sống & còn tiền
+      const oaiProbe = await requestOpenAIModel(openaiKey, 'gpt-4.1-mini', [{ text: 'Reply OK' }], false, {
+        timeoutMs: 12000,
+        maxTokens: 10,
+        temperature: 0,
+      });
+      report.openai = oaiProbe.ok
+        ? { ok: true, reasoningModel: 'openai/o4-mini', fallbackModel: 'openai/gpt-4.1-mini', reply: oaiProbe.data }
+        : { ok: false, error: oaiProbe.error };
+      if (oaiProbe.ok) {
+        report.ok = true;
+        report.activePaidReasoningEngine = 'openai/o4-mini (fallback gpt-4.1-mini)';
+      }
+    }
+
+    if (dsKey) {
+      const dsProbe = await requestDeepSeekModel(dsKey, 'deepseek-chat', [{ text: 'Reply OK' }], false, {
+        timeoutMs: 12000,
+        maxTokens: 10,
+        temperature: 0,
+      });
+      report.deepseek = dsProbe.ok
+        ? { ok: true, reasoningModel: 'deepseek/deepseek-reasoner', fallbackModel: 'deepseek/deepseek-chat', reply: dsProbe.data }
+        : { ok: false, error: dsProbe.error };
+      if (dsProbe.ok) {
+        report.ok = true;
+        if (!report.activePaidReasoningEngine) {
+          report.activePaidReasoningEngine = 'deepseek/deepseek-reasoner (fallback deepseek-chat)';
+        }
       }
     }
 
@@ -522,7 +902,7 @@ export default async function handler(req, res) {
         probes.push({ model, ok: probe.ok, reply: probe.ok ? probe.data : probe.error });
         if (probe.ok) {
           report.ok = true;
-          report.activeEngine = model;
+          report.activeFreeEngine = model;
           report.latencyMs = Date.now() - t0;
           break;
         }
@@ -744,6 +1124,7 @@ STRUKTUR DER ABSCHNITTE ("sections") — FLEXIBEL NACH DOKUMENTTYP (3 bis 9 Absc
   * **Danach 1–2 Lösungs-Abschnitte "Schritt-für-Schritt-Lösung zu jeder Aufgabe":**
     - Bearbeite **JEDE EINZELNE Aufgabe** der Reihe nach (NIEMALS nur 1 Beispiel lösen!).
     - Zeige klar: Yêu cầu → Công thức (LaTeX \`$$...$$\` / \`$...$\`) → Thay số & Kết quả chuẩn Đức (VD: \`12.000,00 €\`) → Giải thích TẠI SAO → **Bấm máy Casio fx-580VN X** trong backtick (\`[ ■/□ ]\`, \`[ ▼ ]\`, \`[ Ans ]\`, \`[ S⇔D ]\`, \`SOLVE\`).
+    - **RECHENPRÜFUNG (PFLICHT):** Rechne JEDE Formel zweimal nach! Die Ergebnisse im deutschen Teil ("content_de") und im vietnamesischen Teil ("content_vn") MÜSSEN auf den Cent genau übereinstimmen — niemals zwei widersprüchliche Ergebnisse!
 
 RECHNUNGSWESEN, TABELLEN & DIAGRAMME ("diagram_json") — **STRENGES ENGLISCH-VERBOT!**:
 - Buchungssätze als Markdown-Tabelle im Grundbuch-Format (\`| Nr. | Soll-Konto | Betrag (€) | an | Haben-Konto | Betrag (€) | Begründung |\`).
@@ -833,7 +1214,15 @@ ${rawText.trim() ? `VOLLSTÄNDIGES ORIGINALMATERIAL AUS DEM DOKUMENT (JEDEN EINZ
         }
       }
 
-      const result = await callGemini({ parts, expectJson: true, maxTokens: 8000, temperature: 0.15 });
+      const isCalcLesson = isMathOrAccountingContent(rawText, targetSubjectName);
+      const result = await callGemini({
+        parts,
+        expectJson: true,
+        preferReasoning: isCalcLesson,
+        strictStrong: true,
+        maxTokens: 8000,
+        temperature: isCalcLesson ? 0.05 : 0.15,
+      });
       if (targetSubjectId && result && typeof result === 'object') {
         result.existing_subject_id = targetSubjectId;
       } else if (result?.subject?.title_de) {
@@ -887,8 +1276,9 @@ ANTWORTE NUR ALS VALIDES JSON:
       const result = await callGemini({
         parts: [{ text: prompt }],
         expectJson: true,
+        strictStrong: true,
         maxTokens: 1800,
-        temperature: 0.1,
+        temperature: 0.05,
       });
       return res.status(200).json({ data: result });
     }
@@ -945,11 +1335,14 @@ ANTWORTE NUR ALS VALIDES JSON:
   ]
 }`;
 
+      const isCalcFill = isMathOrAccountingContent(sourceText, lessonTitle);
       const result = await callGemini({
         parts: [{ text: prompt }],
         expectJson: true,
+        preferReasoning: isCalcFill,
+        strictStrong: true,
         maxTokens: 5500,
-        temperature: 0.15,
+        temperature: isCalcFill ? 0.05 : 0.15,
       });
       return res.status(200).json({ data: result });
     }
@@ -1095,7 +1488,14 @@ ${rawText.trim() ? `KLAUSUR-TEXT:\n${rawText.trim()}` : 'Lies alle Aufgaben voll
         }
       }
 
-      const result = await callGemini({ parts, expectJson: true });
+      const isCalcExam = isMathOrAccountingContent(rawText, examTitle);
+      const result = await callGemini({
+        parts,
+        expectJson: true,
+        preferReasoning: isCalcExam,
+        strictStrong: true,
+        temperature: isCalcExam ? 0.05 : 0.15,
+      });
       return res.status(200).json({ data: result });
     }
 
@@ -1120,7 +1520,7 @@ ANTWORTE NUR ALS VALIDES JSON:
   "exam_tip_vn": "Mẹo ăn điểm thi IHK (kèm mẹo bấm Casio fx-580VN X như dùng [ ■/□ ], [ Ans ], SOLVE tránh sai số hoặc từ khóa tiếng Đức bắt buộc)"
 }`;
 
-      const result = await callGemini({ parts: [{ text: prompt }], expectJson: true });
+      const result = await callGemini({ parts: [{ text: prompt }], expectJson: true, strictStrong: true, temperature: 0.15 });
       return res.status(200).json({ data: result });
     }
 
@@ -1189,6 +1589,7 @@ BEWERTUNGSKRITERIEN (IHK-TEILPUNKTE-SCHEMA):
 2. **Rechnung / Umsetzung / Begründung (Phép tính & Lập luận — ~40%):** Stimmen Rechenweg, Zahlen, Buchungssatz (Soll an Haben) und rechtliche Begründung? Bei Folgefehlern (Folgefehlerprinzip IHK!) trotzdem faire Teilpunkte für den richtigen Weiterrechenweg vergeben!
 3. **IHK-Fachbegriffe & Prüfungsdeutsch (Từ khóa tiếng Đức ăn điểm — ~20%):** Wurden wichtige deutsche Fachbegriffe/Paragraphen korrekt genannt?
 4. **Wenn die Antwort leer/völlig falsch/geraten ist:** Vergib realistisch 0 bis 15 Punkte (NICHT künstlich aufblasen!).
+5. **STRENGE RECHENKONSISTENZ (PFLICHT):** Rechne JEDE Zahl und Formel doppelt nach! Das Endergebnis in "feedback_de", "feedback_vn", "musterloesung_de" und "musterloesung_vn" MUSS zu 100% identisch sein — gib NIEMALS zwei unterschiedliche Ergebnisse für dieselbe Aufgabe an!
 
 PFLICHTINHALTE FÜR JEDE AUFGABE:
 - **"feedback_de":** Konkretes Prüfer-Feedback auf Deutsch (Lob für Richtiges + genaue Zeile/Stelle des Fehlers + wie der exakte IHK-Satz lauten muss).
@@ -1220,7 +1621,9 @@ ANTWORTE AUSSCHLIESSLICH MIT VALIDEM JSON:
         parts: [{ text: gradingPrompt }],
         expectJson: true,
         preferReasoning: true,
+        strictStrong: true,
         maxTokens: 6000,
+        temperature: 0.05,
       });
       return res.status(200).json({ data: result });
     }
@@ -1520,16 +1923,25 @@ NGUYÊN TẮC TRẢ LỜI BẮT BUỘC:
         { role: 'user', content: latestUserContent },
       ];
 
-      const replyText = await callGemini({
+      const isCalcChat =
+        isMathOrAccountingContent(`${cleanUserMsg}\n${cleanQuote}\n${sectionContentDe.slice(0, 1200)}`, subjectName) ||
+        /\b(tính|kết quả|đáp số|bấm|casio|sai số|kiểm tra lại|định khoản|chấm|công thức|t-konto|bilanz|guv|soll|haben)\b/i.test(
+          `${cleanUserMsg} ${cleanQuote}`
+        );
+
+      const { data: replyText, model: usedModel } = await callGeminiWithMeta({
         chatMessages,
         expectJson: false,
-        maxTokens: 2400,
-        temperature: 0.35,
+        preferReasoning: isCalcChat,
+        strictStrong: true,
+        maxTokens: 2800,
+        temperature: isCalcChat ? 0.08 : 0.28,
       });
 
       return res.status(200).json({
         data: {
           reply: String(replyText || '').trim(),
+          _model: usedModel || '',
         },
       });
     }
@@ -1537,6 +1949,7 @@ NGUYÊN TẮC TRẢ LỜI BẮT BUỘC:
     return res.status(400).json({ error: `Action không hợp lệ: ${action}` });
   } catch (err) {
     console.error('Gemini API error:', err);
-    return res.status(500).json({ error: err.message || 'Lỗi máy chủ khi gọi AI.' });
+    const status = err?.statusCode || (/429|rate.?limit/i.test(String(err?.message || '')) ? 429 : 500);
+    return res.status(status).json({ error: err.message || 'Lỗi máy chủ khi gọi AI.' });
   }
 }
