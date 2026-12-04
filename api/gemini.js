@@ -7,13 +7,17 @@ const GROQ_INSTANT_MODELS = [
   'meta-llama/llama-4-scout-17b-16e-instruct',
   'llama-3.3-70b-versatile',
 ];
-// - STRONG LOCK (Miễn phí chất lượng cao nhất): KHÓA CỨNG chỉ chạy Llama 3.3 70B, TUYỆT ĐỐI KHÔNG tự tụt xuống 17B/8B/Flash-Lite!
+// - STRONG LOCK (Miễn phí chất lượng cao nhất trên Groq): ưu tiên model lớn nhất (120B/70B/Qwen/Maverick) + tự dò live nếu Groq đổi tên model!
 const GROQ_STRONG_MODELS = [
+  'openai/gpt-oss-120b',
   'llama-3.3-70b-versatile',
+  'qwen/qwen3-32b',
+  'meta-llama/llama-4-maverick-17b-128e-instruct',
 ];
-// - TEXT (Cho việc phụ như lọc trang PDF, trích thêm từ vựng/flashcard): ưu tiên 70B
+// - TEXT (Cho việc phụ như lọc trang PDF, trích thêm từ vựng/flashcard): ưu tiên model mạnh
 const GROQ_TEXT_MODELS = [
   'llama-3.3-70b-versatile',
+  'openai/gpt-oss-120b',
   'meta-llama/llama-4-maverick-17b-128e-instruct',
   'meta-llama/llama-4-scout-17b-16e-instruct',
 ];
@@ -27,24 +31,27 @@ const DEEPSEEK_REASONING_MODELS = [
   'deepseek-chat',
 ];
 const GROQ_VISION_MODELS = [
-  'meta-llama/llama-4-scout-17b-16e-instruct',
   'meta-llama/llama-4-maverick-17b-128e-instruct',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
 ];
 
-// Gemini (dự phòng khi cần hoặc nếu chưa gắn GROQ_API_KEY)
-const GEMINI_LITE_MODELS = [
-  'gemini-flash-lite-latest',
-  'gemini-3.1-flash-lite-preview',
+// Gemini STRONG (CHỈ dùng bản Pro & Full Flash đời mới — TUYỆT ĐỐI CẤM bản flash-lite yếu cho chấm bài/soạn bài/vá bài!)
+const GEMINI_REASONING_MODELS = [
+  'gemini-2.5-pro',
+  'gemini-3.1-pro-preview',
+  'gemini-pro-latest',
+  'gemini-3.8-flash',
+  'gemini-3.7-flash',
+  'gemini-3.6-flash',
   'gemini-3.5-flash',
-  'gemini-3-flash-preview',
   'gemini-flash-latest',
 ];
-const GEMINI_REASONING_MODELS = [
+// Gemini LITE (CHỈ dùng cho tra từ điển 1 từ siêu tốc instant=true hoặc tác vụ phụ)
+const GEMINI_LITE_MODELS = [
   'gemini-3.5-flash',
-  'gemini-3-flash-preview',
-  'gemini-flash-lite-latest',
-  'gemini-3.1-flash-lite-preview',
   'gemini-flash-latest',
+  'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest',
 ];
 
 let cachedGeminiModels = { models: null, at: 0 };
@@ -212,6 +219,40 @@ async function requestGroqModel(
   }
 }
 
+function rankDiscoveredGroqModels(ids = [], { strictStrong = false, hasImages = false, instant = false } = {}) {
+  const clean = (ids || []).filter((id) => typeof id === 'string' && id.trim());
+  if (!clean.length) return [];
+
+  if (hasImages) {
+    return clean.filter((id) => /vision|maverick|scout|llama-4|multimodal|vl/i.test(id));
+  }
+
+  if (instant) {
+    return [...clean].sort((a, b) => {
+      const score = (m) => (/instant|8b|mini|small/i.test(m) ? 30 : /scout|20b|17b/i.test(m) ? 20 : 10);
+      return score(b) - score(a);
+    });
+  }
+
+  const scoreStrong = (m) => {
+    const lo = m.toLowerCase();
+    if (/405b|120b|kimi|deepseek-r1|reasoning/i.test(lo)) return 100;
+    if (/70b|versatile|maverick/i.test(lo)) return 90;
+    if (/qwen|32b|27b|compound/i.test(lo)) return 80;
+    if (/20b|17b|scout/i.test(lo)) return 60;
+    if (/8b|instant|3b|1b/i.test(lo)) return 10;
+    return 50;
+  };
+
+  let candidates = [...clean].sort((a, b) => scoreStrong(b) - scoreStrong(a));
+  if (strictStrong) {
+    // Khóa chất lượng: bỏ model siêu nhỏ 8B/instant nếu tài khoản có model lớn hơn
+    const bigOnes = candidates.filter((m) => scoreStrong(m) >= 60);
+    if (bigOnes.length > 0) candidates = bigOnes;
+  }
+  return candidates;
+}
+
 async function callGroq({
   parts = [],
   chatMessages = null,
@@ -223,7 +264,7 @@ async function callGroq({
   temperature = null,
 }) {
   const groqKey = (process.env.GROQ_API_KEY || '').trim();
-  if (!groqKey) return { ok: false, errors: [] };
+  if (!groqKey) return { ok: false, errors: [], availableModels: [] };
 
   const hasImagesInParts = Array.isArray(parts) && parts.some((p) => p.inlineData?.data);
   const hasImagesInChat =
@@ -252,25 +293,34 @@ async function callGroq({
   };
 
   const errors = [];
+  const tried = new Set();
+  const limitPrimary = strictStrong && !hasImages ? 2 : 3;
+
   // 1. Gọi thẳng danh sách model ưu tiên (0ms trễ tìm model!)
-  for (const model of primaryOrder.slice(0, strictStrong && !hasImages ? 1 : 3)) {
+  for (const model of primaryOrder.slice(0, limitPrimary)) {
+    tried.add(model);
     const res = await requestGroqModel(groqKey, model, parts, expectJson, reqOpts);
     if (res.ok) return { ok: true, data: res.data, model: res.model };
     errors.push(res.error);
   }
 
-  // 2. Khi strictStrong = true: TUYỆT ĐỐI KHÔNG tự dò/tụt xuống model nhỏ yếu!
-  if (!hasImages && !instant && !strictStrong) {
-    const discovered = await discoverGroqModels(groqKey);
-    const extras = discovered.filter((m) => !preferred.includes(m));
-    for (const model of extras.slice(0, 2)) {
+  // 2. Nếu bị 404 (Groq đổi ID model hoặc tài khoản mới chỉ mở một số model nhất định) -> TỰ DÒ LIVE danh sách model thật của key!
+  const hit404 = errors.some((e) => /\(404\)|does not exist|do not have access/i.test(e));
+  let discovered = [];
+  if (hit404 || (!hasImages && !instant && !strictStrong)) {
+    discovered = await discoverGroqModels(groqKey, hit404);
+    const ranked = rankDiscoveredGroqModels(
+      discovered.filter((m) => !tried.has(m)),
+      { strictStrong, hasImages, instant }
+    );
+    for (const model of ranked.slice(0, 3)) {
       const res = await requestGroqModel(groqKey, model, parts, expectJson, reqOpts);
       if (res.ok) return { ok: true, data: res.data, model: res.model };
       errors.push(res.error);
     }
   }
 
-  return { ok: false, errors };
+  return { ok: false, errors, availableModels: discovered };
 }
 
 // =============================================================================
@@ -360,7 +410,7 @@ function openAIChatToGeminiBody(chatMessages, isGemma) {
   return { contents };
 }
 
-async function requestGeminiModel(apiKey, model, parts, expectJson, timeoutMs = 45000, chatMessages = null) {
+async function requestGeminiModel(apiKey, model, parts, expectJson, timeoutMs = 45000, chatMessages = null, temperature = 0.25) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   const isGemma = /^gemma/i.test(model);
   const basePayload =
@@ -371,7 +421,7 @@ async function requestGeminiModel(apiKey, model, parts, expectJson, timeoutMs = 
   const body = {
     ...basePayload,
     generationConfig: {
-      temperature: 0.35,
+      temperature: temperature !== null && temperature !== undefined ? temperature : 0.25,
       ...(expectJson && !isGemma ? { responseMimeType: 'application/json' } : {}),
     },
   };
@@ -763,41 +813,43 @@ async function callGeminiWithMeta({
     }
   }
 
-  // 3. CHỐNG TỤT XUỐNG GEMINI FLASH / FLASH-LITE YẾU:
-  // Nếu strictStrong = true và đã cấu hình Groq -> TUYỆT ĐỐI KHÔNG tự rớt xuống Gemini Flash-Lite miễn phí!
-  // Trả lỗi 429 rõ ràng để giao diện tự nghỉ 6-12 giây rồi gọi lại đúng Llama 3.3 70B!
-  if (strictStrong && groqKey) {
-    const detail = errorLog.slice(0, 2).join(' | ');
-    const isRateLimit = /429|rate.?limit|tokens per|requests per/i.test(detail);
-    const lockErr = new Error(
-      isRateLimit
-        ? `Llama 3.3 70B tạm chạm nhịp giới hạn tốc độ (429) — ĐÃ KHÓA không hạ xuống model yếu để giữ độ chính xác. Chi tiết: ${detail}`
-        : `Llama 3.3 70B tạm lỗi — ĐÃ KHÓA không hạ xuống model yếu. Chi tiết: ${detail}`
-    );
-    if (isRateLimit) lockErr.statusCode = 429;
-    throw lockErr;
-  }
-
-  // 4. Dự phòng Gemini (chỉ cho các tác vụ nhẹ như tra từ điển / OCR / lọc trang nếu không có Groq)
+  // 3. Dự phòng thông minh sang Gemini CẤP MẠNH (Pro / Full Flash — TUYỆT ĐỐI KHÔNG dùng flash-lite khi strictStrong = true!)
+  // Nếu Groq bị 404 (chưa bật model trên GroqCloud) hoặc 429 -> tự động chuyển sang Gemini Pro / Full Flash mạnh tương đương hoặc hơn 70B!
   if (geminiKey) {
-    const preferred = preferReasoning ? GEMINI_REASONING_MODELS : GEMINI_LITE_MODELS;
+    const useStrongGemini = strictStrong || preferReasoning;
+    const preferred = useStrongGemini ? GEMINI_REASONING_MODELS : GEMINI_LITE_MODELS;
     const now = Date.now();
     const readyNow = preferred.filter((m) => (modelCooldown.get(m) || 0) <= now);
     const coolingDown = preferred.filter((m) => (modelCooldown.get(m) || 0) > now);
     const orderedToTry = [...readyNow, ...coolingDown];
 
-    for (const model of orderedToTry.slice(0, instant ? 2 : 5)) {
+    const gemTemp = temperature !== null ? temperature : instant ? 0.1 : useStrongGemini ? 0.1 : 0.25;
+    for (const model of orderedToTry.slice(0, instant ? 2 : 6)) {
       const res = await requestGeminiModel(
         geminiKey,
         model,
         parts,
         expectJson,
-        instant ? 12000 : 45000,
-        chatMessages
+        instant ? 12000 : 50000,
+        chatMessages,
+        gemTemp
       );
       if (res.ok) return { data: res.data, model: `gemini/${res.model}` };
       errorLog.push(res.error);
     }
+  }
+
+  // 4. Nếu không có Gemini dự phòng (hoặc tất cả model mạnh đều đang chạm 429) -> báo lỗi rõ ràng, KHÔNG hạ xuống bản yếu!
+  if (strictStrong) {
+    const detail = errorLog.slice(0, 3).join(' | ');
+    const isRateLimit = /429|rate.?limit|tokens per|requests per/i.test(detail);
+    const lockErr = new Error(
+      isRateLimit
+        ? `Các model mạnh tạm chạm giới hạn tốc độ (429) — ĐÃ KHÓA không hạ xuống model yếu (flash-lite/8B). Chi tiết: ${detail}`
+        : `Không gọi được model mạnh (Groq/Gemini Pro/Flash). Chi tiết: ${detail}`
+    );
+    if (isRateLimit) lockErr.statusCode = 429;
+    throw lockErr;
   }
 
   throw new Error(`Không gọi được AI. Chi tiết: ${errorLog.slice(0, 3).join(' | ')}`);
@@ -839,7 +891,7 @@ export default async function handler(req, res) {
     const report = {
       ok: false,
       strictQualityLock: true,
-      lockedFreeStrongModel: groqKey ? 'groq/llama-3.3-70b-versatile (KHÔNG hạ xuống 17B/8B/Flash-Lite)' : null,
+      activeStrongEngine: null,
       activeFreeEngine: null,
       activePaidReasoningEngine: null,
       latencyMs: null,
@@ -850,13 +902,15 @@ export default async function handler(req, res) {
     };
 
     if (groqKey) {
-      const groqRes = await callGroq({ parts: [{ text: 'Reply OK' }], expectJson: false, instant: true });
+      const liveGroqModels = await discoverGroqModels(groqKey, true);
+      const groqRes = await callGroq({ parts: [{ text: 'Reply OK' }], expectJson: false, strictStrong: true });
       report.latencyMs = Date.now() - t0;
       report.groq = groqRes.ok
-        ? { ok: true, model: groqRes.model, reply: groqRes.data }
-        : { ok: false, errors: groqRes.errors };
+        ? { ok: true, model: groqRes.model, reply: groqRes.data, availableGroqModels: liveGroqModels }
+        : { ok: false, errors: groqRes.errors, availableGroqModels: liveGroqModels };
       if (groqRes.ok) {
         report.ok = true;
+        report.activeStrongEngine = groqRes.model;
         report.activeFreeEngine = groqRes.model;
       }
     }
@@ -894,20 +948,21 @@ export default async function handler(req, res) {
       }
     }
 
-    if (geminiKey && !report.ok) {
+    if (geminiKey && !report.activeStrongEngine) {
       const discovered = await discoverGeminiModels(geminiKey, true);
       const probes = [];
-      for (const model of discovered.slice(0, 4)) {
-        const probe = await requestGeminiModel(geminiKey, model, [{ text: 'Reply OK' }], false, 12000);
+      for (const model of GEMINI_REASONING_MODELS) {
+        const probe = await requestGeminiModel(geminiKey, model, [{ text: 'Reply OK' }], false, 14000, null, 0.1);
         probes.push({ model, ok: probe.ok, reply: probe.ok ? probe.data : probe.error });
         if (probe.ok) {
           report.ok = true;
-          report.activeFreeEngine = model;
+          report.activeStrongEngine = `gemini/${model}`;
+          if (!report.activeFreeEngine) report.activeFreeEngine = `gemini/${model}`;
           report.latencyMs = Date.now() - t0;
           break;
         }
       }
-      report.gemini = { probes, availableTextModels: discovered };
+      report.gemini = { strongProbes: probes, availableTextModels: discovered };
     }
 
     return res.status(200).json(report);
