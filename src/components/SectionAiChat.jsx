@@ -55,6 +55,21 @@ function compressChatImage(file, maxWidth = 1280, quality = 0.78) {
   });
 }
 
+function formatAiModelLabel(raw = '') {
+  const m = String(raw || '').trim();
+  if (!m) return '';
+  if (/o4-mini/i.test(m)) return 'OpenAI · o4-mini';
+  if (/gpt-4\.1-mini/i.test(m)) return 'OpenAI · GPT-4.1 mini';
+  if (/deepseek-reasoner/i.test(m)) return 'DeepSeek · Reasoner';
+  if (/deepseek-chat/i.test(m)) return 'DeepSeek · Chat';
+  if (/llama-3\.3-70b/i.test(m)) return 'Groq · Llama 3.3 70B';
+  if (/llama-4-maverick/i.test(m)) return 'Groq · Llama 4 Maverick';
+  if (/llama-4-scout/i.test(m)) return 'Groq · Llama 4 Scout';
+  if (/llama-3\.1-8b/i.test(m)) return 'Groq · Llama 3.1 8B';
+  if (/gemini/i.test(m)) return m.replace(/^gemini\//i, 'Gemini · ');
+  return m;
+}
+
 function formatChatTime(iso) {
   if (!iso) return '';
   try {
@@ -309,7 +324,7 @@ export default function SectionAiChat({
     }
 
     try {
-      const data = await callGeminiApi('chat_tutor', {
+      const chatPayload = {
         contextType,
         subjectName,
         lessonTitle,
@@ -325,7 +340,19 @@ export default function SectionAiChat({
         })),
         userMessage: effectiveUserText,
         image: imgToSend ? { base64: imgToSend.base64, mimeType: imgToSend.mimeType } : null,
-      });
+      };
+
+      let data = null;
+      try {
+        data = await callGeminiApi('chat_tutor', chatPayload);
+      } catch (firstErr) {
+        if (/429|rate.?limit|tốc độ/i.test(String(firstErr?.message || ''))) {
+          await new Promise((r) => setTimeout(r, 6500));
+          data = await callGeminiApi('chat_tutor', chatPayload);
+        } else {
+          throw firstErr;
+        }
+      }
 
       const replyText = (data?.reply || '').trim();
       if (!replyText) {
@@ -336,6 +363,7 @@ export default function SectionAiChat({
         id: `a-${Date.now()}`,
         role: 'assistant',
         content: replyText,
+        model: data?._model || '',
         createdAt: new Date().toISOString(),
       };
 
@@ -559,8 +587,17 @@ export default function SectionAiChat({
 
                       {/* Footer Actions on AI Reply */}
                       <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 flex-wrap">
-                        <span className="text-[10px] text-slate-400">
-                          Gia sư IHK {msg.createdAt ? `· ${formatChatTime(msg.createdAt)}` : ''} · Tô đen chữ để hỏi sâu thêm
+                        <span className="text-[10px] text-slate-400 inline-flex items-center gap-1.5 flex-wrap">
+                          <span>Gia sư IHK {msg.createdAt ? `· ${formatChatTime(msg.createdAt)}` : ''}</span>
+                          {msg.model && (
+                            <span
+                              title={`Model trả lời: ${msg.model}`}
+                              className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/70 font-bold"
+                            >
+                              {formatAiModelLabel(msg.model)}
+                            </span>
+                          )}
+                          <span>· Tô đen chữ để hỏi sâu thêm</span>
                         </span>
                         <div className="flex items-center gap-1.5">
                           {onPinToNote && (
