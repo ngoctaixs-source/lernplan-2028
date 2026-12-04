@@ -23,6 +23,21 @@ const AUDIT_STORAGE_KEY = 'lernplan2028_batch_audit_v1';
 const ENGLISH_LEAK_RE =
   /\b(planning|preparation|execution|follow-up|dismantling|phases of|overview|summary|implementation|evaluation|step\s*[1-9])\b/i;
 
+function formatAiModelLabel(raw = '') {
+  const m = String(raw || '').trim();
+  if (!m) return '';
+  if (/o4-mini/i.test(m)) return 'OpenAI · o4-mini';
+  if (/gpt-4\.1-mini/i.test(m)) return 'OpenAI · GPT-4.1 mini';
+  if (/deepseek-reasoner/i.test(m)) return 'DeepSeek · Reasoner';
+  if (/deepseek-chat/i.test(m)) return 'DeepSeek · Chat';
+  if (/llama-3\.3-70b/i.test(m)) return 'Groq · Llama 3.3 70B';
+  if (/llama-4-maverick/i.test(m)) return 'Groq · Llama 4 Maverick';
+  if (/llama-4-scout/i.test(m)) return 'Groq · Llama 4 Scout';
+  if (/llama-3\.1-8b/i.test(m)) return 'Groq · Llama 3.1 8B';
+  if (/gemini/i.test(m)) return m.replace(/^gemini\//i, 'Gemini · ');
+  return m;
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -139,6 +154,7 @@ export default function BatchAuditModal({
   const [stopping, setStopping] = useState(false);
   const [currentLessonId, setCurrentLessonId] = useState(null);
   const [currentStepMsg, setCurrentStepMsg] = useState('');
+  const [activeModelName, setActiveModelName] = useState('');
   const [sessionStats, setSessionStats] = useState({ processed: 0, total: 0, patched: 0, ok: 0, errors: 0 });
   const [bannerMsg, setBannerMsg] = useState('');
   const [bannerType, setBannerType] = useState('info'); // 'info' | 'success' | 'warn' | 'error'
@@ -433,6 +449,8 @@ export default function BatchAuditModal({
           { onWait: (m) => setCurrentStepMsg(`[${idx + 1}/${queue.length}] ${m}`), shouldStop }
         );
 
+        let lessonModel = auditRes?._model || '';
+        if (lessonModel) setActiveModelName(lessonModel);
         const missingItems = Array.isArray(auditRes?.missing_items) ? auditRes.missing_items : [];
         const coverage = Number(auditRes?.coverage_percent ?? (missingItems.length === 0 ? 100 : 60));
         const hasEnglish = Boolean(auditRes?.has_english_leak) || englishLeak;
@@ -445,6 +463,7 @@ export default function BatchAuditModal({
             status: 'ok',
             coverage: Math.max(95, coverage),
             missingCount: 0,
+            model: lessonModel,
             summary: auditRes?.summary_vn || 'Đã đối chiếu với bản gốc: đầy đủ 100%, không sót ý & không dính tiếng Anh.',
           });
           processed++;
@@ -509,6 +528,10 @@ export default function BatchAuditModal({
             { onWait: (m) => setCurrentStepMsg(`[${idx + 1}/${queue.length}] ${m}`), shouldStop }
           );
 
+          if (aiRes?._model) {
+            lessonModel = aiRes._model;
+            setActiveModelName(lessonModel);
+          }
           const rebuiltLesson = Array.isArray(aiRes?.lessons) ? aiRes.lessons[0] : null;
           let finalSections = Array.isArray(aiRes?.lessons)
             ? aiRes.lessons.flatMap((l) => (Array.isArray(l.sections) ? l.sections : []))
@@ -597,6 +620,7 @@ export default function BatchAuditModal({
             coverage: 100,
             missingCount: missingItems.length,
             patchedMode: 'rewrite',
+            model: lessonModel,
             summary: `Đã tự dựng lại sạch (${finalSections.length} mục, 100% tiếng Đức) — khắc phục ${reasonTag}.`,
           });
         } else {
@@ -617,6 +641,10 @@ export default function BatchAuditModal({
             { onWait: (m) => setCurrentStepMsg(`[${idx + 1}/${queue.length}] ${m}`), shouldStop }
           );
 
+          if (fillRes?._model) {
+            lessonModel = fillRes._model;
+            setActiveModelName(lessonModel);
+          }
           const extraSections = Array.isArray(fillRes?.sections) ? fillRes.sections : [];
           if (extraSections.length === 0) {
             throw new Error('AI không trả về phần bổ sung hợp lệ.');
@@ -658,6 +686,7 @@ export default function BatchAuditModal({
             coverage: 100,
             missingCount: missingItems.length,
             patchedMode: 'append',
+            model: lessonModel,
             summary: `Đã tự vá bù +${extraSections.length} mục còn sót (${names || `${missingItems.length} ý`}).`,
           });
         }
@@ -866,9 +895,16 @@ export default function BatchAuditModal({
                   style={{ width: `${Math.max(5, progressPct)}%` }}
                 />
               </div>
-              <p className="text-xs font-semibold text-indigo-800 dark:text-indigo-200 truncate">
-                {currentStepMsg || 'Đang xử lý...'}
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-indigo-800 dark:text-indigo-200 truncate">
+                  {currentStepMsg || 'Đang xử lý...'}
+                </p>
+                {activeModelName && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-700 shrink-0">
+                    Đang chạy: {formatAiModelLabel(activeModelName)}
+                  </span>
+                )}
+              </div>
               <p className="text-[10px] text-slate-500 dark:text-slate-400">
                 Mỗi bài làm xong đều được lưu ngay lập tức. Bạn có thể bấm <strong>Tạm dừng</strong> bất cứ lúc nào rồi lát chạy tiếp không mất tiến độ.
               </p>
@@ -990,6 +1026,11 @@ export default function BatchAuditModal({
                         <span className="text-[10px] text-slate-400">
                           {lesSecs.length} mục · {photos.length} ảnh gốc
                         </span>
+                        {record?.model && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/70">
+                            {formatAiModelLabel(record.model)}
+                          </span>
+                        )}
                         {englishLeak && !st && (
                           <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300">
                             Dính tiếng Anh
