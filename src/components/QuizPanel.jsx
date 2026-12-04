@@ -16,6 +16,21 @@ import { callGeminiApi } from '../lib/api';
 import { speakGerman } from '../lib/tts';
 import RichContent from './RichContent';
 
+function formatAiModelLabel(raw = '') {
+  const m = String(raw || '').trim();
+  if (!m) return '';
+  if (/o4-mini/i.test(m)) return 'OpenAI · o4-mini';
+  if (/gpt-4\.1-mini/i.test(m)) return 'OpenAI · GPT-4.1 mini';
+  if (/deepseek-reasoner/i.test(m)) return 'DeepSeek · Reasoner';
+  if (/deepseek-chat/i.test(m)) return 'DeepSeek · Chat';
+  if (/llama-3\.3-70b/i.test(m)) return 'Groq · Llama 3.3 70B';
+  if (/llama-4-maverick/i.test(m)) return 'Groq · Llama 4 Maverick';
+  if (/llama-4-scout/i.test(m)) return 'Groq · Llama 4 Scout';
+  if (/llama-3\.1-8b/i.test(m)) return 'Groq · Llama 3.1 8B';
+  if (/gemini/i.test(m)) return m.replace(/^gemini\//i, 'Gemini · ');
+  return m;
+}
+
 function compressHandwrittenPhoto(file, maxWidth = 1400, quality = 0.8) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -66,6 +81,7 @@ export default function QuizPanel({
   const [essayImages, setEssayImages] = useState({}); // { [qId]: { base64, mimeType, dataUrl, name } }
   const [submitted, setSubmitted] = useState(false);
   const [grading, setGrading] = useState(false);
+  const [gradingStatus, setGradingStatus] = useState('');
   const [gradeMap, setGradeMap] = useState({}); // { [qId]: { score, feedback_de, feedback_vn, musterloesung_de, musterloesung_vn } }
   const [finalScore, setFinalScore] = useState(null);
   const [error, setError] = useState('');
@@ -101,7 +117,21 @@ export default function QuizPanel({
           image_mime_type: essayImages[q.id]?.mimeType || 'image/jpeg',
         }));
 
-        const data = await callGeminiApi('grade_quiz', { essays: essaysPayload });
+        setGradingStatus('AI đang chấm điểm chuẩn Teilpunkte IHK...');
+        let data = null;
+        try {
+          data = await callGeminiApi('grade_quiz', { essays: essaysPayload });
+        } catch (firstErr) {
+          if (/429|rate.?limit|tốc độ/i.test(String(firstErr?.message || ''))) {
+            setGradingStatus('Llama 3.3 70B đang chờ nhịp 7 giây (khóa model mạnh, không hạ xuống model yếu)...');
+            await new Promise((r) => setTimeout(r, 7000));
+            setGradingStatus('Đang chấm lại bằng model mạnh...');
+            data = await callGeminiApi('grade_quiz', { essays: essaysPayload });
+          } else {
+            throw firstErr;
+          }
+        }
+        const usedModel = data?._model || '';
         const results = Array.isArray(data?.results) ? data.results : [];
         results.forEach((r) => {
           if (r?.question_id) {
@@ -111,6 +141,7 @@ export default function QuizPanel({
               feedback_vn: r.feedback_vn || '',
               musterloesung_de: r.musterloesung_de || '',
               musterloesung_vn: r.musterloesung_vn || '',
+              model: usedModel,
             };
           }
         });
@@ -164,6 +195,7 @@ export default function QuizPanel({
       setError(err.message || 'Lỗi khi chấm bài. Hãy bấm Nộp bài lại.');
     } finally {
       setGrading(false);
+      setGradingStatus('');
     }
   };
 
@@ -489,10 +521,20 @@ export default function QuizPanel({
                           : 'bg-rose-50/60 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
-                          AI Chấm điểm & Sửa lỗi (kể cả ảnh giấy nháp)
-                        </span>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+                            AI Chấm điểm & Sửa lỗi (kể cả ảnh giấy nháp)
+                          </span>
+                          {aiGrade.model && (
+                            <span
+                              title={`Model thực tế vừa chấm câu này: ${aiGrade.model}`}
+                              className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 dark:bg-indigo-900/70 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800"
+                            >
+                              {formatAiModelLabel(aiGrade.model)}
+                            </span>
+                          )}
+                        </div>
                         <span className="px-2.5 py-0.5 rounded-full text-xs font-black bg-slate-900 dark:bg-slate-800 text-white">
                           {aiGrade.score}%
                         </span>
@@ -566,7 +608,7 @@ export default function QuizPanel({
           >
             {grading ? (
               <>
-                <Loader2 className="w-4 h-4 animate-spin" /> AI đang chấm điểm chuẩn Teilpunkte IHK...
+                <Loader2 className="w-4 h-4 animate-spin" /> {gradingStatus || 'AI đang chấm điểm chuẩn Teilpunkte IHK...'}
               </>
             ) : (
               <>
