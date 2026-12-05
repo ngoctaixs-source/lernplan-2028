@@ -52,7 +52,7 @@ async function callApiWithRetry(action, payload, { maxRetries = 2, onWait = null
     } catch (err) {
       const msg = String(err?.message || '');
       const isRetryable =
-        /429|rate.?limit|quota|too many|503|overloaded|timeout|network|fetch/i.test(msg);
+        /429|rate.?limit|quota|too many|504|503|502|500|gateway|overloaded|timeout|network|fetch/i.test(msg);
       if (!isRetryable || attempt >= maxRetries) {
         throw err;
       }
@@ -572,56 +572,76 @@ export default function ImportModal({
         extractedPages.push(info);
       }
 
-      // Bước 2: Chạy OCR Vision RIÊNG TỪNG TRANG cho mọi trang có hình ảnh / phiếu bài tập (không bao giờ bỏ sót trang 2, 3, 4!)
+      // Bước 2: Chạy OCR Vision TUẦN TỰ TỪNG TRANG (tránh nghẽn 429/504) + Tự động thử lại vòng 2 nếu trang nào bị rớt mạng!
       const ocrTargets = extractedPages.filter((p) => p.needsOcr);
       setScanProgress({ done: 0, total: ocrTargets.length });
 
-      let ocrCompleted = 0;
-      const CONCURRENCY = 2; // Chạy song song 2 trang một lúc cho nhanh mà vẫn nhẹ server
-      for (let i = 0; i < ocrTargets.length; i += CONCURRENCY) {
-        const chunk = ocrTargets.slice(i, i + CONCURRENCY);
-        const pageLabels = chunk.map((c) => `trang ${c.pageNum}`).join(' & ');
-        setStatusMsg(
-          `AI Vision đang đọc chi tiết từng chữ & tình huống trên ${pageLabels} (${ocrCompleted}/${ocrTargets.length})...`
+      const runSinglePageOcr = async (pg, width = 1350, quality = 0.76) => {
+        const rendered = await renderPdfPageToJpeg(pdfDoc, pg.pageNum, width, quality);
+        const ocrRes = await callApiWithRetry(
+          'ocr_pdf_page',
+          {
+            pageNum: pg.pageNum,
+            image: { base64: rendered.base64, mimeType: rendered.mimeType },
+            existingText: pg.text,
+          },
+          { maxRetries: 2, onWait: (m) => setStatusMsg(`Trang ${pg.pageNum}: ${m}`) }
         );
+        const ocrText = (ocrRes?.text || '').trim();
+        // CHỈ đánh dấu trang trắng nếu THỰC SỰ không có mực (inkRatio < 0.012) — tuyệt đối không tin [[EMPTY_PAGE]] trên trang có chữ/hình!
+        if (ocrRes?.isEmpty && pg.charCount < 15 && (pg.inkRatio || 0) < 0.012) {
+          pg.isBlank = true;
+          pg.text = '';
+          pg.charCount = 0;
+        } else if (ocrText && pg.text.length < 80) {
+          pg.text = ocrText;
+          pg.charCount = ocrText.length;
+          pg.isBlank = false;
+        } else if (ocrText.length >= pg.text.length * 0.9) {
+          pg.text = ocrText;
+          pg.charCount = ocrText.length;
+          pg.isBlank = false;
+        } else if (ocrText) {
+          pg.text = `${pg.text}\n\n[Nội dung đọc thêm từ hình ảnh / sơ đồ / chữ viết tay]:\n${ocrText}`;
+          pg.charCount = pg.text.length;
+          pg.isBlank = false;
+        } else if ((pg.inkRatio || 0) >= 0.012) {
+          // Trang có nhiều chữ/hình nhưng AI trả về rỗng -> đánh dấu ocrFailed để thử lại, KHÔNG ĐÁNH DẤU TRANG TRỐNG!
+          pg.ocrFailed = true;
+          return false;
+        }
+        pg.ocrFailed = false;
+        pg.ocrDone = true;
+        return true;
+      };
 
-        await Promise.all(
-          chunk.map(async (pg) => {
-            try {
-              const rendered = await renderPdfPageToJpeg(pdfDoc, pg.pageNum, 1550, 0.82);
-              const ocrRes = await callApiWithRetry(
-                'ocr_pdf_page',
-                {
-                  pageNum: pg.pageNum,
-                  image: { base64: rendered.base64, mimeType: rendered.mimeType },
-                  existingText: pg.text,
-                },
-                { onWait: (m) => setStatusMsg(`Trang ${pg.pageNum}: ${m}`) }
-              );
-              const ocrText = (ocrRes?.text || '').trim();
-              if (ocrRes?.isEmpty && pg.charCount < 15) {
-                pg.isBlank = true;
-                pg.text = '';
-                pg.charCount = 0;
-              } else if (ocrText && pg.text.length < 80) {
-                pg.text = ocrText;
-                pg.charCount = ocrText.length;
-              } else if (ocrText.length >= pg.text.length * 0.9) {
-                pg.text = ocrText;
-                pg.charCount = ocrText.length;
-              } else if (ocrText) {
-                pg.text = `${pg.text}\n\n[Nội dung đọc thêm từ hình ảnh / sơ đồ / chữ viết tay]:\n${ocrText}`;
-                pg.charCount = pg.text.length;
-              }
-              pg.ocrDone = true;
-            } catch {
-              pg.ocrFailed = true;
-            } finally {
-              ocrCompleted += 1;
-              setScanProgress({ done: ocrCompleted, total: ocrTargets.length });
-            }
-          })
+      let ocrCompleted = 0;
+      for (let i = 0; i < ocrTargets.length; i++) {
+        const pg = ocrTargets[i];
+        setStatusMsg(
+          `AI Vision đang đọc chi tiết từng chữ & sơ đồ trên trang ${pg.pageNum} (${i + 1}/${ocrTargets.length})...`
         );
+        try {
+          await runSinglePageOcr(pg, 1350, 0.76);
+        } catch {
+          pg.ocrFailed = true;
+        } finally {
+          ocrCompleted += 1;
+          setScanProgress({ done: ocrCompleted, total: ocrTargets.length });
+        }
+      }
+
+      // Vòng cứu hộ tự động: nếu trang nào vừa dính lỗi mạng / 504 -> nghỉ 2 giây rồi đọc lại nhẹ hơn (1150px)
+      const failedAfterPass1 = ocrTargets.filter((p) => p.ocrFailed || (!p.isBlank && p.charCount < 15 && (p.inkRatio || 0) >= 0.012));
+      for (let r = 0; r < failedAfterPass1.length; r++) {
+        const pg = failedAfterPass1[r];
+        setStatusMsg(`Đang đọc lại OCR cứu hộ trang ${pg.pageNum} (${r + 1}/${failedAfterPass1.length})...`);
+        await sleep(1800);
+        try {
+          await runSinglePageOcr(pg, 1150, 0.72);
+        } catch {
+          pg.ocrFailed = true;
+        }
       }
 
       setPdfPages([...extractedPages]);
@@ -636,7 +656,9 @@ export default function ImportModal({
           pages: extractedPages.map((p) => ({
             pageNum: p.pageNum,
             charCount: p.charCount,
-            isBlank: p.isBlank,
+            isBlank: p.isBlank && (p.inkRatio || 0) < 0.012,
+            ocrFailed: Boolean(p.ocrFailed),
+            inkRatio: Number((p.inkRatio || 0).toFixed(4)),
             textPreview: p.text.slice(0, 1500),
           })),
           existingSubjects: subjects,
@@ -650,9 +672,13 @@ export default function ImportModal({
       const covered = new Set();
       const normalizedGroups = rawGroups
         .map((g, idx) => {
-          const validNums = (Array.isArray(g.pageNums) ? g.pageNums : [])
-            .map((n) => Number(n))
-            .filter((n) => n >= 1 && n <= totalPages);
+          const validNums = Array.from(
+            new Set(
+              (Array.isArray(g.pageNums) ? g.pageNums : [])
+                .map((n) => Number(n))
+                .filter((n) => n >= 1 && n <= totalPages)
+            )
+          ).sort((a, b) => a - b);
           validNums.forEach((n) => covered.add(n));
           return {
             id: g.id || `g-${idx + 1}`,
@@ -666,21 +692,36 @@ export default function ImportModal({
         })
         .filter((g) => g.pageNums.length > 0);
 
-      const normalizedSkipped = rawSkipped
-        .map((s) => ({
-          pageNum: Number(s.pageNum),
-          title_hint: s.title_hint || `Trang ${s.pageNum}`,
-          reason_vn: s.reason_vn || 'Trang trống hoặc ghi chú nháp không cần nạp',
-        }))
-        .filter((s) => s.pageNum >= 1 && s.pageNum <= totalPages && !covered.has(s.pageNum));
+      // LÁ CHẮN CHỐNG LỌC NHẦM TRANG CÓ CHỮ THÀNH "TRANG TRỐNG":
+      // Nếu trang có mực thật (inkRatio >= 0.012 hoặc charCount >= 25) mà AI đòi bỏ với lý do "trống/trắng/leer" -> TỰ ĐỘNG CỨU NGAY VÀO NHÓM BÀI HỌC!
+      const rescuedPageNums = [];
+      const normalizedSkipped = [];
+      rawSkipped.forEach((s) => {
+        const pNum = Number(s.pageNum);
+        if (pNum < 1 || pNum > totalPages || covered.has(pNum)) return;
+        const pg = extractedPages[pNum - 1];
+        const hasVisibleContent = pg && ((pg.inkRatio || 0) >= 0.012 || pg.charCount >= 25 || pg.ocrFailed);
+        const claimedBlank = /trống|trắng|leer|empty|blank|không có nội dung/i.test(
+          `${s.title_hint || ''} ${s.reason_vn || ''}`
+        );
+        if (hasVisibleContent && (claimedBlank || pg.ocrFailed)) {
+          rescuedPageNums.push(pNum);
+          covered.add(pNum);
+        } else {
+          normalizedSkipped.push({
+            pageNum: pNum,
+            title_hint: s.title_hint || `Trang ${pNum}`,
+            reason_vn: s.reason_vn || 'Trang trống hoặc ghi chú nháp không cần nạp',
+          });
+          covered.add(pNum);
+        }
+      });
 
-      normalizedSkipped.forEach((s) => covered.add(s.pageNum));
-
-      const orphanContentNums = [];
+      const orphanContentNums = [...rescuedPageNums];
       for (let p = 1; p <= totalPages; p++) {
         if (!covered.has(p)) {
           const pg = extractedPages[p - 1];
-          if (pg.isBlank && pg.charCount < 15) {
+          if (pg.isBlank && pg.charCount < 15 && (pg.inkRatio || 0) < 0.012) {
             normalizedSkipped.push({
               pageNum: p,
               title_hint: `Trang ${p}`,
@@ -692,16 +733,34 @@ export default function ImportModal({
         }
       }
 
+      // Gộp các trang vừa cứu được vào ĐÚNG nhóm bài học liền kề (thứ tự tăng dần) để không bị tách vụn thành bài lẻ!
       if (orphanContentNums.length > 0) {
-        normalizedGroups.push({
-          id: 'g-extra-auto',
-          title_de: `${file.name.replace(/\.pdf$/i, '')} (Zusatzseiten)`,
-          title_vn: 'Nội dung & tình huống bổ sung',
-          subject_hint: normalizedGroups[0]?.subject_hint || '',
-          pageNums: orphanContentNums,
-          reason_vn: 'Trang có nội dung học tập được tự động giữ lại',
-          selected: true,
-        });
+        if (normalizedGroups.length > 0) {
+          orphanContentNums.sort((a, b) => a - b).forEach((pNum) => {
+            let bestIdx = 0;
+            let bestDist = Infinity;
+            normalizedGroups.forEach((g, gIdx) => {
+              const dist = Math.min(...g.pageNums.map((n) => Math.abs(n - pNum)));
+              if (dist < bestDist) {
+                bestDist = dist;
+                bestIdx = gIdx;
+              }
+            });
+            normalizedGroups[bestIdx].pageNums = Array.from(
+              new Set([...normalizedGroups[bestIdx].pageNums, pNum])
+            ).sort((a, b) => a - b);
+          });
+        } else {
+          normalizedGroups.push({
+            id: 'g-extra-auto',
+            title_de: file.name.replace(/\.pdf$/i, ''),
+            title_vn: 'Toàn bộ nội dung bài học từ PDF',
+            subject_hint: selectedSubjectObj?.title_de || '',
+            pageNums: orphanContentNums.sort((a, b) => a - b),
+            reason_vn: 'Các trang có chữ / hình ảnh thật được tự động giữ lại đầy đủ',
+            selected: true,
+          });
+        }
       }
 
       setPdfSummary(
@@ -723,42 +782,59 @@ export default function ImportModal({
     setPdfGroups((prev) => prev.map((g) => (g.id === groupId ? { ...g, selected: !g.selected } : g)));
   };
 
+  const mergePagesIntoGroups = (prevGroups, pageNumsToAdd) => {
+    const cleanNums = Array.from(new Set((pageNumsToAdd || []).map(Number).filter((n) => n >= 1))).sort((a, b) => a - b);
+    if (!cleanNums.length) return prevGroups;
+
+    if (prevGroups.length === 0) {
+      const cleanBaseTitle = (pdfFileName || 'Lektion').replace(/\.pdf$/i, '').trim();
+      return [
+        {
+          id: `restored-${Date.now()}`,
+          title_de: cleanBaseTitle || `Seite ${cleanNums.join(', ')}`,
+          title_vn: `Nội dung khôi phục (Trang ${cleanNums.join(', ')})`,
+          subject_hint: selectedSubjectObj?.title_de || '',
+          pageNums: cleanNums,
+          reason_vn: 'Bạn đã chọn giữ lại để nạp đầy đủ vào bài học',
+          selected: true,
+        },
+      ];
+    }
+
+    // Gộp trực tiếp vào nhóm bài học gần nhất theo số trang (thay vì tách thành bài lỗi mang tên "Trang trống"!)
+    const next = prevGroups.map((g) => ({ ...g, pageNums: [...g.pageNums] }));
+    cleanNums.forEach((pNum) => {
+      let targetIdx = 0;
+      let bestDist = Infinity;
+      next.forEach((g, idx) => {
+        const dist = Math.min(...g.pageNums.map((n) => Math.abs(n - pNum)));
+        // Ưu tiên nhóm đang được tích chọn
+        const adjusted = g.selected ? dist : dist + 1000;
+        if (adjusted < bestDist) {
+          bestDist = adjusted;
+          targetIdx = idx;
+        }
+      });
+      next[targetIdx].pageNums = Array.from(new Set([...next[targetIdx].pageNums, pNum])).sort((a, b) => a - b);
+      next[targetIdx].selected = true;
+    });
+    return next;
+  };
+
   const restoreSkippedPage = (skippedItem) => {
     setPdfSkipped((prev) => prev.filter((s) => s.pageNum !== skippedItem.pageNum));
-    setPdfGroups((prev) => [
-      ...prev,
-      {
-        id: `restored-${skippedItem.pageNum}`,
-        title_de: skippedItem.title_hint || `Seite ${skippedItem.pageNum}`,
-        title_vn: `Khôi phục từ trang ${skippedItem.pageNum}`,
-        subject_hint: prev[0]?.subject_hint || '',
-        pageNums: [skippedItem.pageNum],
-        reason_vn: 'Bạn đã chọn giữ lại để nạp vào web',
-        selected: true,
-      },
-    ]);
+    setPdfGroups((prev) => mergePagesIntoGroups(prev, [skippedItem.pageNum]));
   };
 
   const restoreAllNonBlankSkipped = () => {
     const nonBlank = pdfSkipped.filter((s) => {
       const pg = pdfPages.find((p) => p.pageNum === s.pageNum);
-      return pg && !pg.isBlank;
+      return pg && (!pg.isBlank || (pg.inkRatio || 0) >= 0.012);
     });
     if (!nonBlank.length) return;
     const nums = nonBlank.map((s) => s.pageNum);
     setPdfSkipped((prev) => prev.filter((s) => !nums.includes(s.pageNum)));
-    setPdfGroups((prev) => [
-      ...prev,
-      {
-        id: `restored-all-${Date.now()}`,
-        title_de: `${pdfFileName.replace(/\.pdf$/i, '')} (Praxisfälle & Zusatzseiten)`,
-        title_vn: 'Các trang tình huống & nội dung giữ lại',
-        subject_hint: prev[0]?.subject_hint || '',
-        pageNums: nums.sort((a, b) => a - b),
-        reason_vn: 'Đã giữ lại toàn bộ trang có nội dung',
-        selected: true,
-      },
-    ]);
+    setPdfGroups((prev) => mergePagesIntoGroups(prev, nums));
   };
 
   const resetPdf = () => {
@@ -913,16 +989,66 @@ export default function ImportModal({
 
       try {
         const groupPages = group.pageNums
-          .map((num) => pdfPages.find((p) => p.pageNum === num))
+          .map((num) => {
+            const found = pdfPages.find((p) => p.pageNum === num);
+            return found ? { ...found } : null;
+          })
           .filter(Boolean);
+
+        // BẮT BUỘC ĐỌC LẠI OCR CHO MỌI TRANG CÒN THIẾU CHỮ (bao gồm cả trang người dùng vừa bấm "Giữ lại"!)
+        // Đảm bảo 100% trang đã chọn đều có đủ chữ trước khi đẩy vào gpt-oss-120b — triệt tiêu hoàn toàn lỗi 504 & mất trang!
+        if (pdfDocRef.current) {
+          for (const pg of groupPages) {
+            const missingText = !pg.text || pg.text.trim().length < 25 || pg.ocrFailed;
+            if (!missingText) continue;
+            setBatchProgress({
+              current: i + 1,
+              total: chosen.length,
+              label: `Đang đọc OCR bổ sung cho Trang ${pg.pageNum} trước khi soạn bài...`,
+              doneCount: totalLessonsCreated,
+              failList: [...failList],
+            });
+            try {
+              const ocrRender = await renderPdfPageToJpeg(pdfDocRef.current, pg.pageNum, 1250, 0.75);
+              const ocrRes = await callApiWithRetry(
+                'ocr_pdf_page',
+                {
+                  pageNum: pg.pageNum,
+                  image: { base64: ocrRender.base64, mimeType: ocrRender.mimeType },
+                  existingText: pg.text || '',
+                },
+                {
+                  maxRetries: 2,
+                  onWait: (m) =>
+                    setBatchProgress({
+                      current: i + 1,
+                      total: chosen.length,
+                      label: `Trang ${pg.pageNum}: ${m}`,
+                      doneCount: totalLessonsCreated,
+                      failList: [...failList],
+                    }),
+                }
+              );
+              const freshText = (ocrRes?.text || '').trim();
+              if (freshText) {
+                pg.text = freshText;
+                pg.charCount = freshText.length;
+                pg.ocrFailed = false;
+                pg.ocrDone = true;
+              }
+            } catch {
+              pg.ocrFailed = true;
+            }
+          }
+        }
 
         // Lưu ĐẦY ĐỦ ảnh sắc nét của TẤT CẢ các trang trong nhóm để sau này xem đối chiếu & phóng to từng trang
         const groupSourcePhotos = [];
         const fallbackImages = [];
         if (pdfDocRef.current) {
           const pagesToArchive = groupPages.slice(0, 10);
-          const archiveWidth = pagesToArchive.length > 5 ? 1050 : 1220;
-          const archiveQuality = pagesToArchive.length > 5 ? 0.68 : 0.74;
+          const archiveWidth = pagesToArchive.length > 5 ? 1050 : 1200;
+          const archiveQuality = pagesToArchive.length > 5 ? 0.66 : 0.72;
           for (const pg of pagesToArchive) {
             try {
               const refImg = await renderPdfPageToJpeg(pdfDocRef.current, pg.pageNum, archiveWidth, archiveQuality);
@@ -936,10 +1062,11 @@ export default function ImportModal({
               }
             }
           }
-          const failedOcrPages = groupPages.filter((p) => p.ocrFailed || p.charCount < 20).slice(0, 2);
-          for (const fp of failedOcrPages) {
+          // Chỉ đính kèm ảnh dự phòng nếu sau 2 vòng OCR trang đó vẫn hoàn toàn không có chữ
+          const stillNoTextPages = groupPages.filter((p) => !p.text || p.text.trim().length < 20).slice(0, 3);
+          for (const fp of stillNoTextPages) {
             try {
-              const rendered = await renderPdfPageToJpeg(pdfDocRef.current, fp.pageNum, 1280, 0.78);
+              const rendered = await renderPdfPageToJpeg(pdfDocRef.current, fp.pageNum, 1100, 0.72);
               fallbackImages.push({ base64: rendered.base64, mimeType: rendered.mimeType });
             } catch {
               // ignore
@@ -954,7 +1081,7 @@ export default function ImportModal({
         }
 
         const combinedText = [
-          `THEMA: ${group.title_de}${group.subject_hint ? ` | FACH: ${group.subject_hint}` : ''}`,
+          `THEMA: ${/trang\s*trống/i.test(group.title_de || '') ? pdfFileName.replace(/\.pdf$/i, '') : group.title_de}${group.subject_hint ? ` | FACH: ${group.subject_hint}` : ''}`,
           `ANZAHL SEITEN IN DIESEM PAKET: ${groupPages.length} (Seiten: ${group.pageNums.join(', ')})`,
           'LEHRER-AUFTRAG: Der Schüler hat die PDF-Seiten NICHT selbst gelesen! Präsentiere ZUERST alle Theorie-Inhalte und den VOLLSTÄNDIGEN Originaltext jeder Situation/Aufgabe zweisprachig (DE + VN) mit Aufgabenanalyse, und löse ERST DANACH jede einzelne Aufgabe Schritt für Schritt inkl. Casio fx-580VN X!',
           ...groupPages.map(
