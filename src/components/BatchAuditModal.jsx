@@ -59,7 +59,7 @@ async function callApiWithRetry(action, payload, { maxRetries = 3, onWait = null
         throw quotaErr;
       }
       const isRetryable =
-        /429|rate.?limit|quota|too many|503|overloaded|timeout|network|fetch/i.test(msg);
+        /429|rate.?limit|quota|too many|504|503|502|500|gateway|overloaded|timeout|network|fetch/i.test(msg);
       if (!isRetryable || attempt >= maxRetries) {
         throw err;
       }
@@ -141,6 +141,7 @@ export default function BatchAuditModal({
   vocabularies = [],
   flashcards = [],
   quizQuestions = [],
+  onFetchLessonSource = null,
   onApplyLessonUpgrade,
   onReloadCurriculum,
   onOpenLesson,
@@ -189,7 +190,9 @@ export default function BatchAuditModal({
         const lesSecs = sections
           .filter((s) => s.lesson_id === les.id)
           .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
-        const photos = parseSavedPhotos(les.source_image_url);
+        const hasRawSourceInMem = les.source_image_url !== undefined && les.source_image_url !== null;
+        const photos = hasRawSourceInMem ? parseSavedPhotos(les.source_image_url) : [];
+        const photosLazy = !hasRawSourceInMem && Boolean(onFetchLessonSource);
         const vCount = vocabularies.filter((v) => v.lesson_id === les.id).length;
         const cCount = flashcards.filter((c) => c.lesson_id === les.id).length;
         const qCount = quizQuestions.filter((q) => q.lesson_id === les.id).length;
@@ -213,6 +216,7 @@ export default function BatchAuditModal({
           subject: subjectMap[les.subject_id] || null,
           sections: lesSecs,
           photos,
+          photosLazy,
           vCount,
           cCount,
           qCount,
@@ -237,15 +241,16 @@ export default function BatchAuditModal({
     let suspicious = 0;
 
     lessonAnalysis.forEach((item) => {
-      if (item.photos.length > 0) withPhotos++;
-      else noPhotos++;
+      const st = item.record?.status;
+      if (st === 'no_images' || (!item.photosLazy && item.photos.length === 0)) noPhotos++;
+      else withPhotos++;
       if (item.englishLeak || item.suspiciousShort || item.thinStudyPack) suspicious++;
 
-      const st = item.record?.status;
       if (st === 'ok') ok++;
       else if (st === 'patched') patched++;
       else if (st === 'error') errors++;
-      else if (item.photos.length > 0 || (autoFillStudyPack && item.thinStudyPack)) pending++;
+      else if (st === 'no_images') { /* already counted */ }
+      else if (item.photosLazy || item.photos.length > 0 || (autoFillStudyPack && item.thinStudyPack)) pending++;
     });
     return { total: lessonAnalysis.length, withPhotos, noPhotos, pending, ok, patched, errors, suspicious };
   }, [lessonAnalysis, autoFillStudyPack]);
@@ -298,9 +303,9 @@ export default function BatchAuditModal({
     const queue = lessonAnalysis.filter((item) => {
       const st = item.record?.status;
       if (retryErrorsOnly) return st === 'error';
-      if (st === 'ok' || st === 'patched') return false;
-      // Quét TẤT CẢ bài có ảnh gốc + các bài không có ảnh gốc nhưng đang thiếu Từ/Thẻ/Test
-      return item.photos.length > 0 || (autoFillStudyPack && item.thinStudyPack);
+      if (st === 'ok' || st === 'patched' || st === 'no_images') return false;
+      // Quét TẤT CẢ bài (tải ảnh gốc theo từng bài để nhẹ RAM & không nghẽn Supabase)
+      return item.photosLazy || item.photos.length > 0 || (autoFillStudyPack && item.thinStudyPack);
     });
 
     if (queue.length === 0) {
@@ -328,7 +333,8 @@ export default function BatchAuditModal({
     for (let idx = 0; idx < queue.length; idx++) {
       if (shouldStop()) break;
       const item = queue[idx];
-      const { lesson, subject, sections: lesSecs, photos, vCount, cCount, qCount, englishLeak, thinStudyPack } = item;
+      const { lesson, subject, sections: lesSecs, vCount, cCount, qCount, englishLeak, thinStudyPack, photosLazy } = item;
+      let photos = item.photos;
 
       setCurrentLessonId(lesson.id);
       setCurrentStepMsg(`[${idx + 1}/${queue.length}] Bắt đầu kiểm tra "${lesson.title_de}"...`);
@@ -340,6 +346,13 @@ export default function BatchAuditModal({
             if (shouldStop()) throw new Error('__STOPPED_BY_USER__');
             await sleep(1000);
           }
+        }
+
+        // Tải ảnh bản gốc theo đúng từng bài (lazy-load 1 bài/lần để không làm nghẽn Supabase)
+        if (photosLazy && onFetchLessonSource) {
+          setCurrentStepMsg(`[${idx + 1}/${queue.length}] "${lesson.title_de}" — Đang tải ảnh bản gốc từ Supabase...`);
+          const rawSource = await onFetchLessonSource(lesson.id);
+          photos = parseSavedPhotos(rawSource);
         }
 
         const needsStudyPack = autoFillStudyPack && thinStudyPack;
@@ -756,10 +769,10 @@ export default function BatchAuditModal({
     return lessonAnalysis.filter((item) => {
       const st = item.record?.status;
       if (filterTab === 'all') return true;
-      if (filterTab === 'pending') return !st && item.photos.length > 0;
+      if (filterTab === 'pending') return !st && (item.photosLazy || item.photos.length > 0);
       if (filterTab === 'patched') return st === 'patched';
       if (filterTab === 'ok') return st === 'ok';
-      if (filterTab === 'no_images') return item.photos.length === 0;
+      if (filterTab === 'no_images') return st === 'no_images' || (!item.photosLazy && item.photos.length === 0);
       if (filterTab === 'error') return st === 'error';
       return true;
     });
@@ -1004,7 +1017,7 @@ export default function BatchAuditModal({
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-600 text-white">
                             <AlertCircle className="w-3 h-3" /> Lỗi tạm
                           </span>
-                        ) : photos.length === 0 ? (
+                        ) : st === 'no_images' || (!item.photosLazy && photos.length === 0) ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300">
                             <FileWarning className="w-3 h-3" /> Không ảnh gốc
                           </span>
@@ -1024,7 +1037,7 @@ export default function BatchAuditModal({
                           </span>
                         )}
                         <span className="text-[10px] text-slate-400">
-                          {lesSecs.length} mục · {photos.length} ảnh gốc
+                          {lesSecs.length} mục{item.photosLazy ? ' · tải ảnh khi quét' : ` · ${photos.length} ảnh gốc`}
                         </span>
                         {record?.model && (
                           <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/70">
