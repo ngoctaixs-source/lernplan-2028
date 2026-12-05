@@ -37,14 +37,23 @@ const GROQ_VISION_MODELS = [
 
 // Gemini STRONG (CHỈ dùng bản Pro & Full Flash đời mới — TUYỆT ĐỐI CẤM bản flash-lite yếu cho chấm bài/soạn bài/vá bài!)
 const GEMINI_REASONING_MODELS = [
-  'gemini-2.5-pro',
-  'gemini-3.1-pro-preview',
-  'gemini-pro-latest',
   'gemini-3.8-flash',
   'gemini-3.7-flash',
   'gemini-3.6-flash',
   'gemini-3.5-flash',
+  'gemini-2.5-pro',
+  'gemini-3.1-pro-preview',
+  'gemini-pro-latest',
   'gemini-flash-latest',
+];
+// Gemini VISION (Đọc OCR ảnh PDF / chữ viết tay siêu chuẩn & nhanh — tránh treo 504!)
+const GEMINI_VISION_MODELS = [
+  'gemini-3.5-flash',
+  'gemini-3.6-flash',
+  'gemini-3.7-flash',
+  'gemini-3.8-flash',
+  'gemini-flash-latest',
+  'gemini-3.5-flash-lite',
 ];
 // Gemini LITE (CHỈ dùng cho tra từ điển 1 từ siêu tốc instant=true hoặc tác vụ phụ)
 const GEMINI_LITE_MODELS = [
@@ -56,6 +65,7 @@ const GEMINI_LITE_MODELS = [
 
 let cachedGeminiModels = { models: null, at: 0 };
 let cachedGroqModels = { models: null, at: 0 };
+let groqVisionUnavailableUntil = 0;
 const modelCooldown = new Map();
 
 async function verifyUser(req) {
@@ -272,6 +282,12 @@ async function callGroq({
     chatMessages.some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === 'image_url'));
   const hasImages = hasImagesInParts || hasImagesInChat;
 
+  const now = Date.now();
+  // Nếu đã biết tài khoản Groq không có model Vision -> bỏ qua ngay (0ms), đẩy thẳng sang Gemini Flash Vision!
+  if (hasImages && groqVisionUnavailableUntil > now) {
+    return { ok: false, errors: [], availableModels: [] };
+  }
+
   const preferred = hasImages
     ? GROQ_VISION_MODELS
     : instant
@@ -280,7 +296,6 @@ async function callGroq({
     ? GROQ_STRONG_MODELS
     : GROQ_TEXT_MODELS;
 
-  const now = Date.now();
   const ready = preferred.filter((m) => (modelCooldown.get(`groq:${m}`) || 0) <= now);
   const cooling = preferred.filter((m) => (modelCooldown.get(`groq:${m}`) || 0) > now);
   const primaryOrder = [...ready, ...cooling];
@@ -313,6 +328,9 @@ async function callGroq({
       discovered.filter((m) => !tried.has(m)),
       { strictStrong, hasImages, instant }
     );
+    if (hasImages && ranked.length === 0) {
+      groqVisionUnavailableUntil = Date.now() + 30 * 60 * 1000;
+    }
     for (const model of ranked.slice(0, 3)) {
       const res = await requestGroqModel(groqKey, model, parts, expectJson, reqOpts);
       if (res.ok) return { ok: true, data: res.data, model: res.model };
@@ -813,24 +831,44 @@ async function callGeminiWithMeta({
     }
   }
 
-  // 3. Dự phòng thông minh sang Gemini CẤP MẠNH (Pro / Full Flash — TUYỆT ĐỐI KHÔNG dùng flash-lite khi strictStrong = true!)
-  // Nếu Groq bị 404 (chưa bật model trên GroqCloud) hoặc 429 -> tự động chuyển sang Gemini Pro / Full Flash mạnh tương đương hoặc hơn 70B!
+  // 3. Dự phòng thông minh sang Gemini (Bản Vision nhanh cho ảnh, bản Full Flash/Pro cho chữ — tổng thời gian luôn < 48s để KHÔNG BAO GIỜ dính HTTP 504!)
   if (geminiKey) {
+    const hasImagesInParts = Array.isArray(parts) && parts.some((p) => p.inlineData?.data);
+    const hasImagesInChat =
+      Array.isArray(chatMessages) &&
+      chatMessages.some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === 'image_url'));
+    const hasImages = hasImagesInParts || hasImagesInChat;
+
     const useStrongGemini = strictStrong || preferReasoning;
-    const preferred = useStrongGemini ? GEMINI_REASONING_MODELS : GEMINI_LITE_MODELS;
+    const preferred = hasImages
+      ? GEMINI_VISION_MODELS
+      : useStrongGemini
+      ? GEMINI_REASONING_MODELS
+      : GEMINI_LITE_MODELS;
     const now = Date.now();
     const readyNow = preferred.filter((m) => (modelCooldown.get(m) || 0) <= now);
     const coolingDown = preferred.filter((m) => (modelCooldown.get(m) || 0) > now);
     const orderedToTry = [...readyNow, ...coolingDown];
 
     const gemTemp = temperature !== null ? temperature : instant ? 0.1 : useStrongGemini ? 0.1 : 0.25;
-    for (const model of orderedToTry.slice(0, instant ? 2 : 6)) {
+    const deadline = Date.now() + (instant ? 15000 : 46000);
+    const maxTries = instant ? 2 : hasImages ? 3 : 4;
+
+    for (const model of orderedToTry.slice(0, maxTries)) {
+      const remaining = deadline - Date.now();
+      if (remaining < 4500) break;
+      const perAttemptMs = instant
+        ? Math.min(10000, remaining)
+        : hasImages
+        ? Math.min(20000, remaining)
+        : Math.min(26000, remaining);
+
       const res = await requestGeminiModel(
         geminiKey,
         model,
         parts,
         expectJson,
-        instant ? 12000 : 50000,
+        perAttemptMs,
         chatMessages,
         gemTemp
       );
@@ -1065,8 +1103,14 @@ STRENGE REGELN:
       const pagesDigest = pages
         .map((p) => {
           const textBody = (p.textPreview || '').trim();
-          const status = p.isBlank || !textBody ? 'TRANG TRẮNG' : `${p.charCount || textBody.length} ký tự`;
-          return `[Trang ${p.pageNum}] (${status}):\n${textBody ? textBody.slice(0, 1400) : '(Trang trống hoàn toàn)'}`;
+          const trulyBlank = Boolean(p.isBlank) && !p.ocrFailed && !textBody;
+          if (trulyBlank) {
+            return `[Trang ${p.pageNum}] (TRANG TRẮNG HOÀN TOÀN):\n(Trang giấy trắng hoàn toàn, không có chữ hay hình)`;
+          }
+          if (!textBody) {
+            return `[Trang ${p.pageNum}] (TRANG CÓ NỘI DUNG / HÌNH ẢNH — OCR TẠM LỖI, BẮT BUỘC GIỮ LẠI TRONG "groups"!):\n(Trang này có nhiều mực/chữ in/sơ đồ thực tế, chỉ do OCR vừa bị nghẽn mạng tạm thời nên chưa đọc ra chữ. TUYỆT ĐỐI KHÔNG ĐƯỢC GỌI LÀ TRANG TRỐNG và KHÔNG ĐƯỢC ĐƯA VÀO "skipped_pages" — hãy gộp chung trang này vào nhóm bài học liền kề theo đúng thứ tự trang!)`;
+          }
+          return `[Trang ${p.pageNum}] (${p.charCount || textBody.length} ký tự):\n${textBody.slice(0, 1400)}`;
         })
         .join('\n---\n');
 
@@ -1078,7 +1122,8 @@ DEINE AUFGABE — SORTIERE JEDE SEITE (1 bis ${pages.length}) PRÄZISE:
    - Jede Seite mit Theorie, Definitionen, Gesetzen (§ BGB, KSVG, VStättV, UrhG, GEMA...), Schemata, Tabellen, Formularen, Diagrammen.
    - EXTREM WICHTIG: Jede Seite mit PRAXISFÄLLEN, SITUATIONEN, RECHENAUFGABEN, BUCHUNGSSÄTZEN, T-KONTEN, BILANZ/GuV oder HANDSCHRIFTLICHEN LEHRER-LÖSUNGEN!
 2. NUR AUSSORTIEREN (in "skipped_pages"):
-   - Komplett leere Seiten ("TRANG TRẮNG") oder reines leeres Karopapier ohne neue Theorie/Aufgabe.
+   - AUSSCHLIESSLICH Seiten, die explizit als "TRANG TRẮNG HOÀN TOÀN" markiert sind!
+   - WICHTIG: Seiten mit dem Hinweis "TRANG CÓ NỘI DUNG / HÌNH ẢNH — OCR TẠM LỖI" enthalten ECHTEN Lernstoff und MÜSSEN IMMER in "groups" (am besten zusammen mit den Nachbarseiten derselben Lektion) behalten werden!
    - Reine Organisations-/Terminnotizen (Pausen, "Hausaufgabe bis Montag", Sitzordnung ohne Fachstoff).
 3. SMARTE GRUPPIERUNG (DAMIT DIE LEHRKRAFT-ERKLÄRUNG AUSFÜHRLICH BLEIBT):
    - Packe maximal 1–2 sehr dichte Seiten (oder bis zu 3 lockere Seiten) in EIN Paket!
