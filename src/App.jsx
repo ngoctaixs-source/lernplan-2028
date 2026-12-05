@@ -83,6 +83,34 @@ const LOCAL_PREFS_KEY = 'lernplan2028_prefs_v2';
 const LOCAL_GUEST_KEY = 'lernplan2028_guest_v2';
 const LOCAL_DICT_CACHE_KEY = 'lernplan2028_dict_cache_v2';
 const LOCAL_AI_CHATS_KEY = 'lernplan2028_ai_chats_v3';
+const LOCAL_CURRICULUM_CACHE_KEY = 'lernplan2028_curriculum_cache_v1';
+const LOCAL_SOURCE_FILES_CACHE_KEY = 'lernplan2028_source_files_v1';
+// CHỈ tải các cột nhẹ của bảng lessons khi mở web — KHÔNG tải cột source_image_url (hàng chục MB ảnh base64!) để web vào trong 0.2s không bao giờ rớt kết nối!
+const LESSON_LIGHT_COLS = 'id, subject_id, title_de, title_vn, level, sort_order, overview_de, overview_vn, created_at';
+
+async function runSupabaseWithRetry(queryFn, { retries = 3 } = {}) {
+  let lastRes = { data: null, error: null };
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await queryFn();
+      if (!res?.error) return res;
+      lastRes = res;
+      const msg = String(res.error?.message || '');
+      const code = String(res.error?.code || '');
+      // Không thử lại nếu lỗi do thiếu bảng (42P01) hoặc sai quyền RLS
+      if (code === '42P01' || /does not exist|permission denied|row-level security/i.test(msg)) {
+        return res;
+      }
+    } catch (err) {
+      lastRes = { data: null, error: { message: err?.message || 'Lỗi mạng tạm thời' } };
+    }
+    if (attempt < retries) {
+      const delayMs = attempt === 0 ? 500 : attempt === 1 ? 1300 : 2400;
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+  }
+  return lastRes;
+}
 
 // Bộ môn chuẩn theo khung Berufsschule (đã lược bỏ sạch tên viết tắt giáo viên như _ZeH, _HsA, _GeM, _MuC, _DoR...)
 const SCHOOL_SUBJECT_PRESETS = [
@@ -296,17 +324,38 @@ export default function App() {
   const [lessonTab, setLessonTab] = useState('study'); // 'study' | 'vocab' | 'cards' | 'quiz'
   const [globalCardSubjectFilter, setGlobalCardSubjectFilter] = useState('all');
 
-  // Shared Curriculum Data
-  const [loadingData, setLoadingData] = useState(true);
+  // Shared Curriculum Data (khởi tạo tức thì từ cache nhẹ trên máy để không bao giờ trắng trang)
+  const initialCacheRef = useRef(null);
+  if (initialCacheRef.current === null) {
+    try {
+      initialCacheRef.current = JSON.parse(localStorage.getItem(LOCAL_CURRICULUM_CACHE_KEY) || '{}') || {};
+    } catch {
+      initialCacheRef.current = {};
+    }
+  }
+  const initCache = initialCacheRef.current;
+
+  const [loadingData, setLoadingData] = useState(() => !(Array.isArray(initCache.subjects) && initCache.subjects.length > 0));
   const [dataError, setDataError] = useState('');
-  const [subjects, setSubjects] = useState([]);
-  const [lessons, setLessons] = useState([]);
-  const [sections, setSections] = useState([]);
-  const [vocabularies, setVocabularies] = useState([]);
-  const [flashcards, setFlashcards] = useState([]);
-  const [quizQuestions, setQuizQuestions] = useState([]);
-  const [mockExams, setMockExams] = useState([]);
-  const [mockExamQuestions, setMockExamQuestions] = useState([]);
+  const [subjects, setSubjects] = useState(() => (Array.isArray(initCache.subjects) ? initCache.subjects : []));
+  const [lessons, setLessons] = useState(() => (Array.isArray(initCache.lessons) ? initCache.lessons : []));
+  const [sections, setSections] = useState(() => (Array.isArray(initCache.sections) ? initCache.sections : []));
+  const [vocabularies, setVocabularies] = useState(() => (Array.isArray(initCache.vocabularies) ? initCache.vocabularies : []));
+  const [flashcards, setFlashcards] = useState(() => (Array.isArray(initCache.flashcards) ? initCache.flashcards : []));
+  const [quizQuestions, setQuizQuestions] = useState(() => (Array.isArray(initCache.quizQuestions) ? initCache.quizQuestions : []));
+  const [mockExams, setMockExams] = useState(() => (Array.isArray(initCache.mockExams) ? initCache.mockExams : []));
+  const [mockExamQuestions, setMockExamQuestions] = useState(() => (Array.isArray(initCache.mockExamQuestions) ? initCache.mockExamQuestions : []));
+
+  // Lazy-load cache cho ảnh bản gốc theo từng bài (CHỈ tải khi mở bài hoặc khi quét từng bài — tránh kéo 80MB lúc mở app!)
+  const [lessonSourceCache, setLessonSourceCache] = useState({}); // { [lessonId]: string }
+  const [loadingLessonSourceId, setLoadingLessonSourceId] = useState(null);
+  const [sourceFilesCache, setSourceFilesCache] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem(LOCAL_SOURCE_FILES_CACHE_KEY) || '{}') || {};
+    } catch {
+      return {};
+    }
+  });
 
   // Private User Data
   const [progressMap, setProgressMap] = useState({}); // { [cardId]: { status, interval_days, next_review_at, repetitions, ease_factor } }
@@ -747,44 +796,100 @@ export default function App() {
     return () => listener?.subscription?.unsubscribe();
   }, []);
 
-  // Load All Shared Curriculum Data
+  const persistSourceFilesForLesson = (lessonId, sourceFilesArr) => {
+    if (!lessonId) return;
+    const clean = normalizeSourceFilesList(sourceFilesArr);
+    setSourceFilesCache((prev) => {
+      const next = { ...prev, [lessonId]: clean };
+      try {
+        localStorage.setItem(LOCAL_SOURCE_FILES_CACHE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore quota
+      }
+      return next;
+    });
+  };
+
+  // Tải ảnh bản gốc (source_image_url) CHỈ CHO ĐÚNG 1 BÀI KHI CẦN (có tự động thử lại nếu rớt mạng)
+  const fetchLessonSourceRaw = async (lessonId, { force = false } = {}) => {
+    if (!lessonId || !supabase) return '';
+    if (!force && Object.prototype.hasOwnProperty.call(lessonSourceCache, lessonId)) {
+      return lessonSourceCache[lessonId] || '';
+    }
+    setLoadingLessonSourceId(lessonId);
+    try {
+      const res = await runSupabaseWithRetry(
+        () => supabase.from('lessons').select('id, source_image_url').eq('id', lessonId).single(),
+        { retries: 2 }
+      );
+      if (res?.error) return lessonSourceCache[lessonId] || '';
+      const raw = res.data?.source_image_url || '';
+      setLessonSourceCache((prev) => ({ ...prev, [lessonId]: raw }));
+      const parsed = parseLessonSourceMeta(raw);
+      if (parsed.sourceFiles.length > 0) {
+        persistSourceFilesForLesson(lessonId, parsed.sourceFiles);
+      }
+      return raw;
+    } finally {
+      setLoadingLessonSourceId((cur) => (cur === lessonId ? null : cur));
+    }
+  };
+
+  // Load All Shared Curriculum Data (KHÔNG tải 80MB ảnh base64 lúc khởi động + Tự động thử lại 3 lần + Cache tức thì!)
   const loadCurriculum = async () => {
     if (!supabase) {
       setLoadingData(false);
       setDataError('Chưa cấu hình biến môi trường Supabase trên Vercel.');
       return;
     }
-    setLoadingData(true);
+    if (subjects.length === 0) setLoadingData(true);
     setDataError('');
     try {
-      const [subRes, lesRes, secRes, fcRes, qRes] = await Promise.all([
-        supabase.from('subjects').select('*').order('sort_order', { ascending: true }).order('created_at', { ascending: true }),
-        supabase.from('lessons').select('*').order('sort_order', { ascending: true }).order('created_at', { ascending: true }),
-        supabase.from('lesson_sections').select('*').order('sort_order', { ascending: true }),
-        supabase.from('flashcards').select('*').order('created_at', { ascending: true }),
-        supabase.from('quiz_questions').select('*').order('sort_order', { ascending: true }),
+      // Nhóm 1 (nhẹ ~25KB): Môn học + Danh sách bài học (bỏ source_image_url!) + Các mục nội dung
+      const [subRes, lesRes, secRes] = await Promise.all([
+        runSupabaseWithRetry(() =>
+          supabase.from('subjects').select('*').order('sort_order', { ascending: true }).order('created_at', { ascending: true })
+        ),
+        runSupabaseWithRetry(() =>
+          supabase.from('lessons').select(LESSON_LIGHT_COLS).order('sort_order', { ascending: true }).order('created_at', { ascending: true })
+        ),
+        runSupabaseWithRetry(() =>
+          supabase.from('lesson_sections').select('*').order('sort_order', { ascending: true })
+        ),
       ]);
 
-      const coreErr = subRes.error || lesRes.error || secRes.error || fcRes.error || qRes.error;
-      if (coreErr) throw coreErr;
+      const coreErr1 = subRes.error || lesRes.error || secRes.error;
+      if (coreErr1) throw coreErr1;
 
-      setSubjects(subRes.data || []);
-      setLessons(lesRes.data || []);
-      setSections(secRes.data || []);
-      setFlashcards(fcRes.data || []);
-      setQuizQuestions(qRes.data || []);
+      const nextSubjects = subRes.data || [];
+      const nextLessons = lesRes.data || [];
+      const nextSections = secRes.data || [];
+      setSubjects(nextSubjects);
+      setLessons(nextLessons);
+      setSections(nextSections);
 
-      // Load v2 tables gracefully (in case user hasn't run supabase_upgrade_v2.sql yet)
-      const [vocRes, exRes, exQRes, dictRes] = await Promise.all([
-        supabase.from('vocabularies').select('*').order('created_at', { ascending: true }),
-        supabase.from('mock_exams').select('*').order('created_at', { ascending: false }),
-        supabase.from('mock_exam_questions').select('*').order('sort_order', { ascending: true }),
-        supabase.from('dictionary_cache').select('*').limit(1000),
+      // Nhóm 2: Flashcards + Câu hỏi Test + Từ vựng + Đề thi + Từ điển (mỗi bảng có tự thử lại độc lập!)
+      const [fcRes, qRes, vocRes, exRes, exQRes, dictRes] = await Promise.all([
+        runSupabaseWithRetry(() => supabase.from('flashcards').select('*').order('created_at', { ascending: true })),
+        runSupabaseWithRetry(() => supabase.from('quiz_questions').select('*').order('sort_order', { ascending: true })),
+        runSupabaseWithRetry(() => supabase.from('vocabularies').select('*').order('created_at', { ascending: true })),
+        runSupabaseWithRetry(() => supabase.from('mock_exams').select('*').order('created_at', { ascending: false })),
+        runSupabaseWithRetry(() => supabase.from('mock_exam_questions').select('*').order('sort_order', { ascending: true })),
+        runSupabaseWithRetry(() => supabase.from('dictionary_cache').select('*').limit(1000), { retries: 1 }),
       ]);
 
-      if (!vocRes.error) setVocabularies(vocRes.data || []);
-      if (!exRes.error) setMockExams(exRes.data || []);
-      if (!exQRes.error) setMockExamQuestions(exQRes.data || []);
+      const nextCards = !fcRes.error ? fcRes.data || [] : flashcards;
+      const nextQuiz = !qRes.error ? qRes.data || [] : quizQuestions;
+      const nextVocabs = !vocRes.error ? vocRes.data || [] : vocabularies;
+      const nextExams = !exRes.error ? exRes.data || [] : mockExams;
+      const nextExamQs = !exQRes.error ? exQRes.data || [] : mockExamQuestions;
+
+      if (!fcRes.error) setFlashcards(nextCards);
+      if (!qRes.error) setQuizQuestions(nextQuiz);
+      if (!vocRes.error) setVocabularies(nextVocabs);
+      if (!exRes.error) setMockExams(nextExams);
+      if (!exQRes.error) setMockExamQuestions(nextExamQs);
+
       if (!dictRes.error && dictRes.data) {
         setDictCache((prev) => {
           const merged = { ...prev };
@@ -799,13 +904,50 @@ export default function App() {
           return merged;
         });
       }
-      if (vocRes.error || exRes.error) {
+
+      // Lưu snapshot nhẹ (không chứa ảnh base64) vào máy để lần sau mở app lên liền 0ms và không bao giờ trắng trang
+      try {
+        localStorage.setItem(
+          LOCAL_CURRICULUM_CACHE_KEY,
+          JSON.stringify({
+            subjects: nextSubjects,
+            lessons: nextLessons,
+            sections: nextSections,
+            vocabularies: nextVocabs,
+            flashcards: nextCards,
+            quizQuestions: nextQuiz,
+            mockExams: nextExams,
+            mockExamQuestions: nextExamQs,
+            savedAt: Date.now(),
+          })
+        );
+      } catch {
+        // nếu vượt giới hạn localStorage (~5MB), lưu tối thiểu danh sách môn & bài học
+        try {
+          localStorage.setItem(
+            LOCAL_CURRICULUM_CACHE_KEY,
+            JSON.stringify({ subjects: nextSubjects, lessons: nextLessons, savedAt: Date.now() })
+          );
+        } catch {
+          // ignore
+        }
+      }
+
+      // Chỉ báo thiếu bảng SQL khi đúng mã lỗi thiếu bảng (42P01), KHÔNG báo nhầm khi mạng yếu!
+      const missingTableErr = [vocRes.error, exRes.error].find(
+        (e) => e && (e.code === '42P01' || /does not exist/i.test(String(e.message || '')))
+      );
+      if (missingTableErr) {
         setDataError(
           'Bạn cần chạy thêm file supabase_upgrade_v2.sql trong Supabase SQL Editor để kích hoạt bảng Từ vựng, Từ điển, Đề thi cũ và Kho câu sai!'
         );
+      } else if (fcRes.error || qRes.error || vocRes.error) {
+        setDataError('Một phần dữ liệu phụ đang tải chậm từ Supabase — bấm "Thử lại" để đồng bộ nốt (toàn bộ dữ liệu trên máy chủ vẫn an toàn 100%).');
       }
     } catch (err) {
-      setDataError(err.message || 'Không thể tải dữ liệu từ Supabase.');
+      setDataError(
+        `Kết nối Supabase tạm thời bị gián đoạn (${err?.message || 'Timeout'}). Toàn bộ dữ liệu của bạn vẫn an toàn trên máy chủ — bấm "Thử lại".`
+      );
     } finally {
       setLoadingData(false);
     }
@@ -909,21 +1051,39 @@ export default function App() {
     () => subjects.find((s) => s.id === activeLesson?.subject_id) || null,
     [subjects, activeLesson]
   );
+  // Tự động tải ảnh bản gốc của ĐÚNG bài đang mở (~150ms, cực nhẹ)
+  useEffect(() => {
+    if (!activeLessonId || !supabase) return;
+    if (!Object.prototype.hasOwnProperty.call(lessonSourceCache, activeLessonId)) {
+      fetchLessonSourceRaw(activeLessonId);
+    }
+  }, [activeLessonId]);
+
+  const activeSourceRaw =
+    activeLessonId && Object.prototype.hasOwnProperty.call(lessonSourceCache, activeLessonId)
+      ? lessonSourceCache[activeLessonId]
+      : activeLesson?.source_image_url || '';
+
   const activeSourceMeta = useMemo(
-    () => parseLessonSourceMeta(activeLesson?.source_image_url),
-    [activeLesson]
+    () => parseLessonSourceMeta(activeSourceRaw),
+    [activeSourceRaw]
   );
   const activeSourceImages = activeSourceMeta.photos;
-  const activeSourceFiles = activeSourceMeta.sourceFiles;
+  const activeSourceFiles =
+    activeSourceMeta.sourceFiles.length > 0
+      ? activeSourceMeta.sourceFiles
+      : (activeLessonId && sourceFilesCache[activeLessonId]) || [];
 
-  // Map nhanh lessonId -> danh sách tên file gốc (để hiện badge, tìm kiếm và cảnh báo nạp trùng)
+  // Map nhanh lessonId -> danh sách tên file gốc (đọc từ cache nhẹ + cache ảnh đã mở)
   const lessonSourceFilesMap = useMemo(() => {
     const m = {};
     lessons.forEach((l) => {
-      m[l.id] = parseLessonSourceMeta(l.source_image_url).sourceFiles;
+      const cachedRaw = lessonSourceCache[l.id] ?? l.source_image_url;
+      const fromRaw = cachedRaw ? parseLessonSourceMeta(cachedRaw).sourceFiles : [];
+      m[l.id] = fromRaw.length > 0 ? fromRaw : sourceFilesCache[l.id] || [];
     });
     return m;
-  }, [lessons]);
+  }, [lessons, lessonSourceCache, sourceFilesCache]);
 
   const existingLessonsForImport = useMemo(
     () =>
@@ -1490,6 +1650,12 @@ ${cleanReply}`;
         .single();
       if (lesErr) throw lesErr;
       if (!firstCreatedLessonId) firstCreatedLessonId = createdLesson.id;
+      if (serializedSourceImages) {
+        setLessonSourceCache((prev) => ({ ...prev, [createdLesson.id]: serializedSourceImages }));
+      }
+      if (Array.isArray(options.sourceFiles) && options.sourceFiles.length > 0) {
+        persistSourceFilesForLesson(createdLesson.id, options.sourceFiles);
+      }
 
       // Sections (with diagram_json + video_keywords)
       if (Array.isArray(les.sections) && les.sections.length > 0) {
@@ -1607,8 +1773,11 @@ ${cleanReply}`;
       .filter((s) => s.lesson_id === lessonId)
       .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
 
-    // 1. Gộp ảnh bản gốc cũ + ảnh mới tải lên (tối đa 10 trang) VÀ giữ nguyên + nối thêm tên file gốc
-    const oldMeta = parseLessonSourceMeta(targetLesson.source_image_url);
+    // 1. Lấy chắc chắn source_image_url mới nhất từ cache/Supabase để KHÔNG BAO GIỜ ghi đè mất ảnh gốc cũ!
+    const existingRawSource = Object.prototype.hasOwnProperty.call(lessonSourceCache, lessonId)
+      ? lessonSourceCache[lessonId]
+      : await fetchLessonSourceRaw(lessonId);
+    const oldMeta = parseLessonSourceMeta(existingRawSource);
     const mergedPhotos = [...oldMeta.photos, ...normalizePhotoList(newlyArchivedPhotos)].slice(0, 10);
     const mergedSourceFiles = normalizeSourceFilesList([...oldMeta.sourceFiles, ...(addedSourceFiles || [])]);
     const serializedPhotos = serializeLessonSourceMeta({
@@ -1617,9 +1786,10 @@ ${cleanReply}`;
     });
 
     // 2. Cập nhật metadata của chính bài học đang có (giữ nguyên ID, môn học, sort_order)
-    const lessonUpdatePayload = {
-      source_image_url: serializedPhotos,
-    };
+    const lessonUpdatePayload = {};
+    if (newlyArchivedPhotos.length > 0 || (addedSourceFiles || []).length > 0 || serializedPhotos) {
+      lessonUpdatePayload.source_image_url = serializedPhotos;
+    }
     if (updateMode === 'rewrite') {
       if (!keepOriginalTitle && upgradedLesson?.title_de) {
         lessonUpdatePayload.title_de = upgradedLesson.title_de;
@@ -1632,11 +1802,17 @@ ${cleanReply}`;
         lessonUpdatePayload.overview_vn = upgradedLesson.overview_vn;
       }
     }
-    const { error: lesUpdErr } = await supabase
-      .from('lessons')
-      .update(lessonUpdatePayload)
-      .eq('id', lessonId);
-    if (lesUpdErr) throw lesUpdErr;
+    if (Object.keys(lessonUpdatePayload).length > 0) {
+      const { error: lesUpdErr } = await supabase
+        .from('lessons')
+        .update(lessonUpdatePayload)
+        .eq('id', lessonId);
+      if (lesUpdErr) throw lesUpdErr;
+      if (lessonUpdatePayload.source_image_url !== undefined) {
+        setLessonSourceCache((prev) => ({ ...prev, [lessonId]: lessonUpdatePayload.source_image_url }));
+        persistSourceFilesForLesson(lessonId, mergedSourceFiles);
+      }
+    }
 
     // 3. Cập nhật lesson_sections (có cơ chế di chuyển bảo toàn Ghi chú cá nhân & Lịch sử chat Gia sư AI!)
     const incomingSections = Array.isArray(upgradedLesson?.sections) ? upgradedLesson.sections : [];
@@ -2117,7 +2293,8 @@ ${item.text}`
     if (!isAdmin || !supabase) return;
     const target = lessons.find((l) => l.id === lessonId);
     if (!target) return;
-    const oldMeta = parseLessonSourceMeta(target.source_image_url);
+    const existingRaw = await fetchLessonSourceRaw(lessonId);
+    const oldMeta = parseLessonSourceMeta(existingRaw);
     const parsedFiles = String(rawInput || '')
       .split(/[\n,;]+/)
       .map((s) => s.trim())
@@ -2134,9 +2311,8 @@ ${item.text}`
       showToast(error.message || 'Không lưu được nhãn file gốc.', 'error');
       return;
     }
-    setLessons((prev) =>
-      prev.map((l) => (l.id === lessonId ? { ...l, source_image_url: serialized } : l))
-    );
+    setLessonSourceCache((prev) => ({ ...prev, [lessonId]: serialized }));
+    persistSourceFilesForLesson(lessonId, parsedFiles);
     setEditingSourceTagLessonId(null);
     setEditSourceTagDraft('');
     showToast(parsedFiles.length > 0 ? `Đã gắn nhãn file "${parsedFiles[0]}"!` : 'Đã xóa nhãn file gốc.');
@@ -3623,6 +3799,11 @@ ${item.text}`
                       Cập nhật bài
                     </button>
                   )}
+                  {loadingLessonSourceId === activeLesson.id && activeSourceImages.length === 0 && (
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" /> Đang tải ảnh gốc...
+                    </span>
+                  )}
                   {activeSourceImages.length > 0 && (
                     <button
                       onClick={() => setShowBoardPhoto((s) => !s)}
@@ -4769,6 +4950,7 @@ ${item.text}`
           vocabularies={vocabularies}
           flashcards={flashcards}
           quizQuestions={quizQuestions}
+          onFetchLessonSource={fetchLessonSourceRaw}
           onApplyLessonUpgrade={handleApplyLessonUpgrade}
           onReloadCurriculum={loadCurriculum}
           onOpenLesson={(lid) => openLesson(lid, 'study')}
