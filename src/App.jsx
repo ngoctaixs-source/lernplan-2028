@@ -112,6 +112,65 @@ async function runSupabaseWithRetry(queryFn, { retries = 3 } = {}) {
   return lastRes;
 }
 
+const SUPABASE_PAGE_SIZE = 1000;
+
+// Phá trần 1.000 dòng/bảng của Supabase bằng phân trang tự động .range(from, to) + khử trùng lặp
+async function fetchAllSupabaseRows(
+  buildQueryFn,
+  { pageSize = SUPABASE_PAGE_SIZE, maxPages = 30, retries = 3, dedupeKey = null } = {}
+) {
+  const allRows = [];
+  const seen = dedupeKey ? new Set() : null;
+
+  for (let page = 0; page < maxPages; page++) {
+    const from = page * pageSize;
+    const to = from + pageSize - 1;
+    const res = await runSupabaseWithRetry(() => buildQueryFn().range(from, to), { retries });
+    if (res?.error) {
+      return { data: allRows, error: res.error };
+    }
+    const batch = Array.isArray(res?.data) ? res.data : [];
+    for (const row of batch) {
+      if (seen && row && row[dedupeKey] !== undefined && row[dedupeKey] !== null) {
+        const k = String(row[dedupeKey]);
+        if (seen.has(k)) continue;
+        seen.add(k);
+      }
+      allRows.push(row);
+    }
+    if (batch.length < pageSize) {
+      break;
+    }
+  }
+  return { data: allRows, error: null };
+}
+
+// Khôi phục JSON lớn (400-500 bài) theo từng lô 200 dòng để không bao giờ quá tải PostgREST
+async function upsertInChunks(client, tableName, rows, { chunkSize = 200, retries = 2 } = {}) {
+  if (!Array.isArray(rows) || rows.length === 0) return { error: null };
+  for (let i = 0; i < rows.length; i += chunkSize) {
+    const chunk = rows.slice(i, i + chunkSize);
+    const res = await runSupabaseWithRetry(() => client.from(tableName).upsert(chunk), { retries });
+    if (res?.error) return { error: res.error };
+  }
+  return { error: null };
+}
+
+// Lưu cache từ điển vào localStorage an toàn (tự cắt bớt nếu chạm trần 5MB trình duyệt)
+function persistDictCacheSafely(dictObj) {
+  try {
+    localStorage.setItem(LOCAL_DICT_CACHE_KEY, JSON.stringify(dictObj));
+  } catch {
+    try {
+      const entries = Object.entries(dictObj || {});
+      const trimmed = Object.fromEntries(entries.slice(-800));
+      localStorage.setItem(LOCAL_DICT_CACHE_KEY, JSON.stringify(trimmed));
+    } catch {
+      // ignore quota
+    }
+  }
+}
+
 // Bộ môn chuẩn theo khung Berufsschule (đã lược bỏ sạch tên viết tắt giáo viên như _ZeH, _HsA, _GeM, _MuC, _DoR...)
 const SCHOOL_SUBJECT_PRESETS = [
   {
@@ -845,16 +904,36 @@ export default function App() {
     if (subjects.length === 0) setLoadingData(true);
     setDataError('');
     try {
-      // Nhóm 1 (nhẹ ~25KB): Môn học + Danh sách bài học (bỏ source_image_url!) + Các mục nội dung
+      // Nhóm 1 (phân trang phá trần 1.000 dòng, bỏ source_image_url!): Môn học + Danh sách bài học + Các mục nội dung
       const [subRes, lesRes, secRes] = await Promise.all([
-        runSupabaseWithRetry(() =>
-          supabase.from('subjects').select('*').order('sort_order', { ascending: true }).order('created_at', { ascending: true })
+        fetchAllSupabaseRows(
+          () =>
+            supabase
+              .from('subjects')
+              .select('*')
+              .order('sort_order', { ascending: true })
+              .order('created_at', { ascending: true })
+              .order('id', { ascending: true }),
+          { dedupeKey: 'id' }
         ),
-        runSupabaseWithRetry(() =>
-          supabase.from('lessons').select(LESSON_LIGHT_COLS).order('sort_order', { ascending: true }).order('created_at', { ascending: true })
+        fetchAllSupabaseRows(
+          () =>
+            supabase
+              .from('lessons')
+              .select(LESSON_LIGHT_COLS)
+              .order('sort_order', { ascending: true })
+              .order('created_at', { ascending: true })
+              .order('id', { ascending: true }),
+          { dedupeKey: 'id' }
         ),
-        runSupabaseWithRetry(() =>
-          supabase.from('lesson_sections').select('*').order('sort_order', { ascending: true })
+        fetchAllSupabaseRows(
+          () =>
+            supabase
+              .from('lesson_sections')
+              .select('*')
+              .order('sort_order', { ascending: true })
+              .order('id', { ascending: true }),
+          { dedupeKey: 'id' }
         ),
       ]);
 
@@ -868,14 +947,36 @@ export default function App() {
       setLessons(nextLessons);
       setSections(nextSections);
 
-      // Nhóm 2: Flashcards + Câu hỏi Test + Từ vựng + Đề thi + Từ điển (mỗi bảng có tự thử lại độc lập!)
-      const [fcRes, qRes, vocRes, exRes, exQRes, dictRes] = await Promise.all([
-        runSupabaseWithRetry(() => supabase.from('flashcards').select('*').order('created_at', { ascending: true })),
-        runSupabaseWithRetry(() => supabase.from('quiz_questions').select('*').order('sort_order', { ascending: true })),
-        runSupabaseWithRetry(() => supabase.from('vocabularies').select('*').order('created_at', { ascending: true })),
-        runSupabaseWithRetry(() => supabase.from('mock_exams').select('*').order('created_at', { ascending: false })),
-        runSupabaseWithRetry(() => supabase.from('mock_exam_questions').select('*').order('sort_order', { ascending: true })),
-        runSupabaseWithRetry(() => supabase.from('dictionary_cache').select('*').limit(1000), { retries: 1 }),
+      // Nhóm 2A (phân trang phá trần 1.000 dòng): Flashcards + Câu hỏi Test + Từ vựng (chạy 3 bảng/đợt để không nghẽn kết nối)
+      const [fcRes, qRes, vocRes] = await Promise.all([
+        fetchAllSupabaseRows(
+          () => supabase.from('flashcards').select('*').order('created_at', { ascending: true }).order('id', { ascending: true }),
+          { dedupeKey: 'id' }
+        ),
+        fetchAllSupabaseRows(
+          () => supabase.from('quiz_questions').select('*').order('sort_order', { ascending: true }).order('id', { ascending: true }),
+          { dedupeKey: 'id' }
+        ),
+        fetchAllSupabaseRows(
+          () => supabase.from('vocabularies').select('*').order('created_at', { ascending: true }).order('id', { ascending: true }),
+          { dedupeKey: 'id' }
+        ),
+      ]);
+
+      // Nhóm 2B (phân trang phá trần 1.000 dòng): Đề thi thử + Câu hỏi đề thi + Kho từ điển (tối đa 10.000 từ)
+      const [exRes, exQRes, dictRes] = await Promise.all([
+        fetchAllSupabaseRows(
+          () => supabase.from('mock_exams').select('*').order('created_at', { ascending: false }).order('id', { ascending: true }),
+          { dedupeKey: 'id' }
+        ),
+        fetchAllSupabaseRows(
+          () => supabase.from('mock_exam_questions').select('*').order('sort_order', { ascending: true }).order('id', { ascending: true }),
+          { dedupeKey: 'id' }
+        ),
+        fetchAllSupabaseRows(
+          () => supabase.from('dictionary_cache').select('*').order('word_key', { ascending: true }),
+          { maxPages: 10, retries: 1, dedupeKey: 'word_key' }
+        ),
       ]);
 
       const nextCards = !fcRes.error ? fcRes.data || [] : flashcards;
@@ -896,11 +997,7 @@ export default function App() {
           dictRes.data.forEach((d) => {
             if (d?.word_key) merged[d.word_key] = d;
           });
-          try {
-            localStorage.setItem(LOCAL_DICT_CACHE_KEY, JSON.stringify(merged));
-          } catch {
-            // ignore quota
-          }
+          persistDictCacheSafely(merged);
           return merged;
         });
       }
@@ -961,12 +1058,58 @@ export default function App() {
   useEffect(() => {
     const loadPrivate = async () => {
       if (user && supabase) {
-        const [fcProg, qaRes, notesRes, wrongRes, chatsRes] = await Promise.all([
-          supabase.from('user_flashcard_progress').select('*').eq('user_id', user.id),
-          supabase.from('user_quiz_attempts').select('*').eq('user_id', user.id).order('created_at', { ascending: false }).limit(80),
-          supabase.from('user_section_notes').select('*').eq('user_id', user.id),
-          supabase.from('user_wrong_questions').select('*').eq('user_id', user.id).order('created_at', { ascending: false }),
-          supabase.from('user_ai_chats').select('context_key, messages, updated_at').eq('user_id', user.id),
+        // Tải phân trang toàn bộ dữ liệu cá nhân (phá trần 1.000 dòng cho SRS Flashcards, Ghi chú, Lịch sử thi & Chat AI!)
+        const [fcProg, qaRes, notesRes] = await Promise.all([
+          fetchAllSupabaseRows(
+            () =>
+              supabase
+                .from('user_flashcard_progress')
+                .select('*')
+                .eq('user_id', user.id)
+                .order('flashcard_id', { ascending: true }),
+            { dedupeKey: 'flashcard_id' }
+          ),
+          fetchAllSupabaseRows(
+            () =>
+              supabase
+                .from('user_quiz_attempts')
+                .select('*')
+                .eq('user_id', user.id)
+                .order('created_at', { ascending: false })
+                .order('id', { ascending: false }),
+            { maxPages: 4, dedupeKey: 'id' }
+          ),
+          fetchAllSupabaseRows(
+            () =>
+              supabase
+                .from('user_section_notes')
+                .select('*')
+                .eq('user_id', user.id)
+                .order('section_id', { ascending: true }),
+            { dedupeKey: 'section_id' }
+          ),
+        ]);
+
+        const [wrongRes, chatsRes] = await Promise.all([
+          fetchAllSupabaseRows(
+            () =>
+              supabase
+                .from('user_wrong_questions')
+                .select('*')
+                .eq('user_id', user.id)
+                .order('created_at', { ascending: false })
+                .order('id', { ascending: false }),
+            { dedupeKey: 'id' }
+          ),
+          fetchAllSupabaseRows(
+            () =>
+              supabase
+                .from('user_ai_chats')
+                .select('context_key, messages, updated_at')
+                .eq('user_id', user.id)
+                .order('context_key', { ascending: true }),
+            { retries: 1, dedupeKey: 'context_key' }
+          ),
         ]);
 
         const pMap = {};
@@ -1255,11 +1398,7 @@ export default function App() {
         [key]: entry,
         ...(entry.lemma_de ? { [entry.lemma_de.toLowerCase()]: entry } : {}),
       };
-      try {
-        localStorage.setItem(LOCAL_DICT_CACHE_KEY, JSON.stringify(next));
-      } catch {
-        // ignore storage quota
-      }
+      persistDictCacheSafely(next);
       return next;
     });
 
@@ -2519,14 +2658,22 @@ ${item.text}`
     if (!file || !isAdmin || !supabase) return;
     try {
       const parsed = JSON.parse(await file.text());
-      if (parsed.subjects?.length) await supabase.from('subjects').upsert(parsed.subjects);
-      if (parsed.lessons?.length) await supabase.from('lessons').upsert(parsed.lessons);
-      if (parsed.lesson_sections?.length) await supabase.from('lesson_sections').upsert(parsed.lesson_sections);
-      if (parsed.vocabularies?.length) await supabase.from('vocabularies').upsert(parsed.vocabularies);
-      if (parsed.flashcards?.length) await supabase.from('flashcards').upsert(parsed.flashcards);
-      if (parsed.quiz_questions?.length) await supabase.from('quiz_questions').upsert(parsed.quiz_questions);
-      if (parsed.mock_exams?.length) await supabase.from('mock_exams').upsert(parsed.mock_exams);
-      if (parsed.mock_exam_questions?.length) await supabase.from('mock_exam_questions').upsert(parsed.mock_exam_questions);
+      const restoreSteps = [
+        ['subjects', parsed.subjects],
+        ['lessons', parsed.lessons],
+        ['lesson_sections', parsed.lesson_sections],
+        ['vocabularies', parsed.vocabularies],
+        ['flashcards', parsed.flashcards],
+        ['quiz_questions', parsed.quiz_questions],
+        ['mock_exams', parsed.mock_exams],
+        ['mock_exam_questions', parsed.mock_exam_questions],
+      ];
+      for (const [tbl, rows] of restoreSteps) {
+        if (Array.isArray(rows) && rows.length > 0) {
+          const { error: upErr } = await upsertInChunks(supabase, tbl, rows, { chunkSize: 200 });
+          if (upErr) throw new Error(`Lỗi khôi phục bảng ${tbl}: ${upErr.message}`);
+        }
+      }
       if (parsed.aiChatsMap && typeof parsed.aiChatsMap === 'object') {
         setAiChatsMap((prev) => {
           const merged = { ...prev, ...parsed.aiChatsMap };
