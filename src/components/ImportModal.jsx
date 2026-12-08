@@ -26,6 +26,7 @@ import {
   RotateCw,
   Tag,
   ExternalLink,
+  GitMerge,
 } from 'lucide-react';
 import { callGeminiApi } from '../lib/api';
 
@@ -289,8 +290,25 @@ export default function ImportModal({
   const [scanProgress, setScanProgress] = useState({ done: 0, total: 0 });
   const [batchProgress, setBatchProgress] = useState({ current: 0, total: 0, label: '', doneCount: 0, failList: [] });
 
-  const pdfDocRef = useRef(null);
+  // Hỗ trợ 1 hoặc NHIỀU file PDF cùng lúc: [{ doc, fileName, startPage, numPages }]
+  const pdfDocsRef = useRef([]);
   const pdfInputRef = useRef(null);
+
+  const resolvePdfPageLocation = (globalPageNum) => {
+    const entries = pdfDocsRef.current || [];
+    for (const entry of entries) {
+      if (globalPageNum >= entry.startPage && globalPageNum < entry.startPage + entry.numPages) {
+        return { doc: entry.doc, localPageNum: globalPageNum - entry.startPage + 1, fileName: entry.fileName };
+      }
+    }
+    return null;
+  };
+
+  const renderVirtualPdfPageToJpeg = async (globalPageNum, maxWidth = 1400, quality = 0.8) => {
+    const loc = resolvePdfPageLocation(globalPageNum);
+    if (!loc) throw new Error(`Không tìm thấy trang ${globalPageNum} trong file PDF.`);
+    return renderPdfPageToJpeg(loc.doc, loc.localPageNum, maxWidth, quality);
+  };
   const imgInputRef = useRef(null);
   const highResPdfCacheRef = useRef({});
 
@@ -329,13 +347,13 @@ export default function ImportModal({
     const fallbackThumb = pdfPages.find((p) => p.pageNum === pageNum)?.thumbUrl || '';
     setPreviewHighResUrl(fallbackThumb);
 
-    if (!pdfDocRef.current) {
+    if (!pdfDocsRef.current || pdfDocsRef.current.length === 0) {
       setPreviewLoadingImg(false);
       return undefined;
     }
 
     setPreviewLoadingImg(true);
-    renderPdfPageToJpeg(pdfDocRef.current, pageNum, 1600, 0.85)
+    renderVirtualPdfPageToJpeg(pageNum, 1600, 0.85)
       .then((rendered) => {
         if (cancelled) return;
         highResPdfCacheRef.current[pageNum] = rendered.dataUrl;
@@ -537,39 +555,83 @@ export default function ImportModal({
     }
   };
 
-  // ==================== HANDLER 1: ĐỌC PDF + OCR TỪNG TRANG ẢNH + PHÂN LOẠI 70B ====================
-  const handleSelectPdf = async (file) => {
-    if (!file) return;
-    if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') {
-      setError('Vui lòng chọn đúng định dạng file .PDF xuất từ OneNote.');
+  // ==================== HANDLER 1: ĐỌC 1 HOẶC NHIỀU FILE PDF + OCR TỪNG TRANG + CHỐNG XÉ LẺ ====================
+  const handleSelectPdf = async (fileOrList) => {
+    if (!fileOrList) return;
+    const rawList =
+      fileOrList instanceof File
+        ? [fileOrList]
+        : Array.from(fileOrList || []);
+    const pdfFiles = rawList.filter(
+      (f) => f && (f.name.toLowerCase().endsWith('.pdf') || f.type === 'application/pdf')
+    );
+    if (pdfFiles.length === 0) {
+      setError('Vui lòng chọn ít nhất 1 file định dạng .PDF xuất từ OneNote.');
       return;
     }
+
+    const combinedDisplayName =
+      pdfFiles.length === 1
+        ? pdfFiles[0].name
+        : `${pdfFiles[0].name.replace(/\.pdf$/i, '')} + ${pdfFiles.length - 1} file (${pdfFiles
+            .map((f) => f.name.replace(/\.pdf$/i, ''))
+            .slice(0, 3)
+            .join(', ')})`;
 
     setError('');
     highResPdfCacheRef.current = {};
     setPreviewModal(null);
-    setPdfFileName(file.name);
+    setPdfFileName(combinedDisplayName);
     setPdfStage('scanning');
     setScanProgress({ done: 0, total: 0 });
-    setStatusMsg('Đang mở file PDF và kiểm tra từng trang...');
+    setStatusMsg(
+      pdfFiles.length > 1
+        ? `Đang mở & ghép ${pdfFiles.length} file PDF liên hoàn...`
+        : 'Đang mở file PDF và kiểm tra từng trang...'
+    );
 
     try {
       const pdfjsLib = await loadPdfJs();
-      const arrayBuffer = await file.arrayBuffer();
-      const pdfDoc = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-      pdfDocRef.current = pdfDoc;
+      const docEntries = [];
+      let runningStart = 1;
 
-      const totalPages = Math.min(pdfDoc.numPages, 40);
+      for (let fIdx = 0; fIdx < pdfFiles.length; fIdx++) {
+        const curFile = pdfFiles[fIdx];
+        const arrayBuffer = await curFile.arrayBuffer();
+        const doc = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+        const remainingQuota = Math.max(0, 40 - (runningStart - 1));
+        if (remainingQuota <= 0) break;
+        const takePages = Math.min(doc.numPages, remainingQuota);
+        if (takePages > 0) {
+          docEntries.push({
+            doc,
+            fileName: curFile.name,
+            startPage: runningStart,
+            numPages: takePages,
+          });
+          runningStart += takePages;
+        }
+      }
+
+      pdfDocsRef.current = docEntries;
+      const totalPages = runningStart - 1;
       if (totalPages === 0) {
         throw new Error('File PDF trống, không có trang nào.');
       }
 
-      // Bước 1: Kiểm tra nhanh toàn bộ trang & tạo ảnh thumbnail
+      // Bước 1: Kiểm tra nhanh toàn bộ trang & tạo ảnh thumbnail (hỗ trợ cả nhiều PDF ghép liền nhau)
       const extractedPages = [];
-      for (let p = 1; p <= totalPages; p++) {
-        setStatusMsg(`Đang soi cấu trúc trang ${p}/${totalPages}...`);
-        const info = await inspectPdfPageVisual(pdfDoc, p, pdfjsLib);
-        extractedPages.push(info);
+      for (const entry of docEntries) {
+        for (let localP = 1; localP <= entry.numPages; localP++) {
+          const globalP = entry.startPage + localP - 1;
+          setStatusMsg(`Đang soi cấu trúc trang ${globalP}/${totalPages}...`);
+          const info = await inspectPdfPageVisual(entry.doc, localP, pdfjsLib);
+          extractedPages.push({
+            ...info,
+            pageNum: globalP,
+            sourceFileName: entry.fileName,
+          });
+        }
       }
 
       // Bước 2: Chạy OCR Vision TUẦN TỰ TỪNG TRANG (tránh nghẽn 429/504) + Tự động thử lại vòng 2 nếu trang nào bị rớt mạng!
@@ -577,7 +639,7 @@ export default function ImportModal({
       setScanProgress({ done: 0, total: ocrTargets.length });
 
       const runSinglePageOcr = async (pg, width = 1350, quality = 0.76) => {
-        const rendered = await renderPdfPageToJpeg(pdfDoc, pg.pageNum, width, quality);
+        const rendered = await renderVirtualPdfPageToJpeg(pg.pageNum, width, quality);
         const ocrRes = await callApiWithRetry(
           'ocr_pdf_page',
           {
@@ -651,7 +713,7 @@ export default function ImportModal({
       const filterRes = await callApiWithRetry(
         'filter_pdf_pages',
         {
-          fileName: file.name,
+          fileName: combinedDisplayName,
           targetSubjectName: selectedSubjectObj?.title_de || '',
           pages: extractedPages.map((p) => ({
             pageNum: p.pageNum,
@@ -753,7 +815,7 @@ export default function ImportModal({
         } else {
           normalizedGroups.push({
             id: 'g-extra-auto',
-            title_de: file.name.replace(/\.pdf$/i, ''),
+            title_de: combinedDisplayName.replace(/\.pdf$/i, ''),
             title_vn: 'Toàn bộ nội dung bài học từ PDF',
             subject_hint: selectedSubjectObj?.title_de || '',
             pageNums: orphanContentNums.sort((a, b) => a - b),
@@ -763,11 +825,34 @@ export default function ImportModal({
         }
       }
 
+      // LÁ CHẮN CHỐNG XÉ LẺ PHIẾU BÀI TẬP LIÊN HOÀN:
+      // Nếu người dùng cố tình chọn NHIỀU file PDF ghép chung, HOẶC file ngắn (<= 6 trang có chữ) mà AI vẫn cố tách thành nhiều bài lẻ dùng chung Situation/Arbeitsaufträge/Gesetzestext -> tự động gộp thành 1 bài duy nhất!
+      let finalGroups = normalizedGroups;
+      const nonBlankPagesCount = extractedPages.filter((p) => !p.isBlank || p.charCount >= 15 || (p.inkRatio || 0) >= 0.012).length;
+      const combinedAllPreview = extractedPages.map((p) => p.text || '').join('\n');
+      const looksLikeConnectedWorksheet =
+        /\b(situation|arbeitsauftr[aä]ge|aufgabe\s*1|annahme|merke|antwort|fallbeispiel|§\s*\d+)/i.test(combinedAllPreview);
+
+      if (finalGroups.length > 1 && (pdfFiles.length > 1 || (nonBlankPagesCount <= 6 && looksLikeConnectedWorksheet))) {
+        const allMergedNums = Array.from(new Set(finalGroups.flatMap((g) => g.pageNums))).sort((a, b) => a - b);
+        finalGroups = [
+          {
+            id: finalGroups[0].id || 'g-merged-auto',
+            title_de: finalGroups[0].title_de || combinedDisplayName.replace(/\.pdf$/i, ''),
+            title_vn: finalGroups[0].title_vn || 'Trọn bộ lý thuyết, tình huống & bài tập',
+            subject_hint: finalGroups[0].subject_hint || selectedSubjectObj?.title_de || '',
+            pageNums: allMergedNums,
+            reason_vn: `Tự động giữ trọn ${allMergedNums.length} trang liên kết chung trong 1 bài để AI nắm đủ 100% số liệu & điều luật (không bị tách lẻ).`,
+            selected: true,
+          },
+        ];
+      }
+
       setPdfSummary(
         filterRes?.summary_vn ||
-          `Đã đọc xong ${totalPages} trang: giữ lại ${normalizedGroups.length} bài lý thuyết & tình huống, loại bỏ ${normalizedSkipped.length} trang trống/nháp.`
+          `Đã đọc xong ${totalPages} trang: giữ lại ${finalGroups.length} bài lý thuyết & tình huống, loại bỏ ${normalizedSkipped.length} trang trống/nháp.`
       );
-      setPdfGroups(normalizedGroups);
+      setPdfGroups(finalGroups);
       setPdfSkipped(normalizedSkipped);
       setPdfStage('review');
       setStatusMsg('');
@@ -837,8 +922,41 @@ export default function ImportModal({
     setPdfGroups((prev) => mergePagesIntoGroups(prev, nums));
   };
 
+  const mergeAllGroupsIntoOne = () => {
+    setPdfGroups((prev) => {
+      if (prev.length <= 1) return prev;
+      const allNums = Array.from(new Set(prev.flatMap((g) => g.pageNums))).sort((a, b) => a - b);
+      return [
+        {
+          id: `merged-all-${Date.now()}`,
+          title_de: prev[0].title_de || pdfFileName.replace(/\.pdf$/i, ''),
+          title_vn: prev[0].title_vn || 'Trọn bộ gộp tất cả các trang liên quan',
+          subject_hint: prev[0].subject_hint || selectedSubjectObj?.title_de || '',
+          pageNums: allNums,
+          reason_vn: `Đã gộp toàn bộ ${allNums.length} trang vào chung 1 bài duy nhất để giữ đủ 100% ngữ cảnh & số liệu.`,
+          selected: true,
+        },
+      ];
+    });
+  };
+
+  const mergeGroupWithPrevious = (groupIndex) => {
+    if (groupIndex <= 0) return;
+    setPdfGroups((prev) => {
+      if (groupIndex >= prev.length) return prev;
+      const next = [...prev];
+      const target = { ...next[groupIndex - 1] };
+      const donor = next[groupIndex];
+      target.pageNums = Array.from(new Set([...target.pageNums, ...donor.pageNums])).sort((a, b) => a - b);
+      target.selected = true;
+      next[groupIndex - 1] = target;
+      next.splice(groupIndex, 1);
+      return next;
+    });
+  };
+
   const resetPdf = () => {
-    pdfDocRef.current = null;
+    pdfDocsRef.current = [];
     highResPdfCacheRef.current = {};
     setPreviewModal(null);
     setPdfFileName('');
@@ -851,23 +969,23 @@ export default function ImportModal({
     setStatusMsg('');
   };
 
-  // ==================== PHASE 1.5 HELPER: KIỂM ĐẾM ĐỐI CHIẾU & TỰ ĐỘNG VÁ BÙ Ý THIẾU ====================
+  // ==================== PHASE 1.5 HELPER: KIỂM ĐỊNH TOÀN DIỆN (LUẬT + TOÁN + DỊCH VN + ĐỦ Ý) ====================
   const ensureLessonsComplete = async (aiResult, sourceText, onStepLabel) => {
-    if (!aiResult || !Array.isArray(aiResult.lessons) || !sourceText || sourceText.trim().length < 120) {
+    if (!aiResult || !Array.isArray(aiResult.lessons) || !sourceText || sourceText.trim().length < 100) {
       return aiResult;
     }
     for (let idx = 0; idx < aiResult.lessons.length; idx++) {
       const les = aiResult.lessons[idx];
       if (!Array.isArray(les.sections) || les.sections.length === 0) continue;
       if (onStepLabel) {
-        onStepLabel(`Bước 2/3: AI đang đối chiếu kiểm đếm 100% các mục so với tài liệu gốc cho "${les.title_de || 'bài học'}"...`);
+        onStepLabel(`Bước 2/3: AI đang thẩm định luật, số liệu, bản dịch VN & độ đầy đủ cho "${les.title_de || 'bài học'}"...`);
       }
       try {
         await sleep(1200);
         const currentDigest = les.sections
           .map(
             (s, si) =>
-              `## ${si + 1}. ${s.heading_de || ''}\n${s.content_de || ''}${
+              `## ${si + 1}. ${s.heading_de || ''}\n[DE]:\n${s.content_de || ''}\n[VN]:\n${s.content_vn || ''}${
                 s.diagram_json ? `\n[Diagramm JSON]: ${JSON.stringify(s.diagram_json)}` : ''
               }`
           )
@@ -882,10 +1000,62 @@ export default function ImportModal({
           { onWait: (m) => onStepLabel && onStepLabel(m) }
         );
         const missingItems = Array.isArray(audit?.missing_items) ? audit.missing_items : [];
-        if (audit && audit.is_complete === false && missingItems.length > 0) {
+        const criticalErrors = Array.isArray(audit?.critical_errors) ? audit.critical_errors : [];
+
+        // Kiểm tra cục bộ 0ms chống bài "ngắn cụt lủn" hoặc "phình toàn văn điều luật rác" (đáy biển / thềm lục địa / >3200 ký tự 1 mục)
+        const totalDeChars = les.sections.reduce((acc, s) => acc + String(s.content_de || '').length, 0);
+        const maxSingleSecChars = Math.max(0, ...les.sections.map((s) => Math.max(String(s.content_de || '').length, String(s.content_vn || '').length)));
+        const localStubby = (sourceText.length > 700 && (les.sections.length < 2 || totalDeChars < 320));
+        const localBloated =
+          /\b(Wirtschaftszone|Festlandsockel|Meeresboden|künstliche Inseln|thềm lục địa|đáy biển|đảo nhân tạo|vùng đặc quyền kinh tế)\b/i.test(currentDigest) ||
+          maxSingleSecChars > 3400;
+
+        const needsRewrite =
+          Boolean(audit?.needs_full_rewrite) ||
+          Boolean(audit?.has_factual_or_translation_errors) ||
+          Boolean(audit?.has_junk_or_duplication) ||
+          Boolean(audit?.has_verbose_law_bloat) ||
+          Boolean(audit?.is_too_short_or_stubby) ||
+          Boolean(audit?.has_english_leak) ||
+          localStubby ||
+          localBloated;
+
+        if (localStubby) {
+          criticalErrors.push('Bài soạn ra quá ngắn/cụt so với tài liệu gốc — cần soạn đầy đủ 100% các mục, ví dụ và bài tập.');
+        }
+        if (localBloated) {
+          criticalErrors.push('Bị nhồi quá nhiều chữ toàn văn điều luật không liên quan (đáy biển/thềm lục địa/đoạn quá dài >3000 ký tự) — hãy cô đọng sắc nét thành các ý chuẩn thi IHK Veranstaltungskaufmann!');
+        }
+
+        if (audit && needsRewrite) {
+          const errHint = [...criticalErrors, ...missingItems.map((m) => `${m.heading_de}: ${m.missing_details_vn}`)]
+            .filter(Boolean)
+            .slice(0, 6)
+            .join('\n- ');
+          if (onStepLabel) {
+            onStepLabel(`Phát hiện lỗi dịch/luật/rác → Đang dựng lại sạch 100% cho "${les.title_de || 'bài học'}"...`);
+          }
+          await sleep(1500);
+          const repaired = await callApiWithRetry(
+            'import_onenote',
+            {
+              rawText: `[YÊU CẦU SỬA TRIỆT ĐỂ CÁC LỖI VỪA PHÁT HIỆN — TUYỆT ĐỐI KHÔNG LẶP LẠI CÁC LỖI NÀY]:\n- ${errHint || 'Sửa sạch lỗi dịch luật, số liệu, định dạng & bổ sung đủ ý'}\n\n[TÀI LIỆU GỐC ĐẦY ĐỦ]:\n${sourceText}`,
+              images: [],
+              existingSubjects: subjects,
+              targetSubjectId: selectedSubjectId || null,
+              targetSubjectName: selectedSubjectObj?.title_de || '',
+              teachingOnly: true,
+            },
+            { onWait: (m) => onStepLabel && onStepLabel(m) }
+          );
+          const rebuilt = Array.isArray(repaired?.lessons) ? repaired.lessons[0] : null;
+          if (rebuilt && Array.isArray(rebuilt.sections) && rebuilt.sections.length > 0) {
+            aiResult.lessons[idx] = { ...les, ...rebuilt, vocabularies: les.vocabularies || [], flashcards: les.flashcards || [], quiz_questions: les.quiz_questions || [] };
+          }
+        } else if (audit && audit.is_complete === false && missingItems.length > 0) {
           const names = missingItems.map((m) => m.heading_de).filter(Boolean).slice(0, 4).join(', ');
           if (onStepLabel) {
-            onStepLabel(`Phát hiện sót ${missingItems.length} ý (${names}) → Đang tự động vá bù 100%...`);
+            onStepLabel(`Phát hiện sót ${missingItems.length} ý (${names}) → Đang tự động bổ sung đúng phần thiếu...`);
           }
           await sleep(1500);
           const fillRes = await callApiWithRetry(
@@ -997,7 +1167,7 @@ export default function ImportModal({
 
         // BẮT BUỘC ĐỌC LẠI OCR CHO MỌI TRANG CÒN THIẾU CHỮ (bao gồm cả trang người dùng vừa bấm "Giữ lại"!)
         // Đảm bảo 100% trang đã chọn đều có đủ chữ trước khi đẩy vào gpt-oss-120b — triệt tiêu hoàn toàn lỗi 504 & mất trang!
-        if (pdfDocRef.current) {
+        if (pdfDocsRef.current && pdfDocsRef.current.length > 0) {
           for (const pg of groupPages) {
             const missingText = !pg.text || pg.text.trim().length < 25 || pg.ocrFailed;
             if (!missingText) continue;
@@ -1009,7 +1179,7 @@ export default function ImportModal({
               failList: [...failList],
             });
             try {
-              const ocrRender = await renderPdfPageToJpeg(pdfDocRef.current, pg.pageNum, 1250, 0.75);
+              const ocrRender = await renderVirtualPdfPageToJpeg(pg.pageNum, 1250, 0.75);
               const ocrRes = await callApiWithRetry(
                 'ocr_pdf_page',
                 {
@@ -1045,13 +1215,13 @@ export default function ImportModal({
         // Lưu ĐẦY ĐỦ ảnh sắc nét của TẤT CẢ các trang trong nhóm để sau này xem đối chiếu & phóng to từng trang
         const groupSourcePhotos = [];
         const fallbackImages = [];
-        if (pdfDocRef.current) {
+        if (pdfDocsRef.current && pdfDocsRef.current.length > 0) {
           const pagesToArchive = groupPages.slice(0, 10);
           const archiveWidth = pagesToArchive.length > 5 ? 1050 : 1200;
           const archiveQuality = pagesToArchive.length > 5 ? 0.66 : 0.72;
           for (const pg of pagesToArchive) {
             try {
-              const refImg = await renderPdfPageToJpeg(pdfDocRef.current, pg.pageNum, archiveWidth, archiveQuality);
+              const refImg = await renderVirtualPdfPageToJpeg(pg.pageNum, archiveWidth, archiveQuality);
               groupSourcePhotos.push({
                 url: refImg.dataUrl,
                 label: `Trang ${pg.pageNum}`,
@@ -1066,7 +1236,7 @@ export default function ImportModal({
           const stillNoTextPages = groupPages.filter((p) => !p.text || p.text.trim().length < 20).slice(0, 3);
           for (const fp of stillNoTextPages) {
             try {
-              const rendered = await renderPdfPageToJpeg(pdfDocRef.current, fp.pageNum, 1100, 0.72);
+              const rendered = await renderVirtualPdfPageToJpeg(fp.pageNum, 1100, 0.72);
               fallbackImages.push({ base64: rendered.base64, mimeType: rendered.mimeType });
             } catch {
               // ignore
@@ -1462,8 +1632,7 @@ export default function ImportModal({
                     onDragOver={(e) => e.preventDefault()}
                     onDrop={(e) => {
                       e.preventDefault();
-                      const dropped = e.dataTransfer.files?.[0];
-                      if (dropped) handleSelectPdf(dropped);
+                      if (e.dataTransfer.files?.length) handleSelectPdf(e.dataTransfer.files);
                     }}
                     onClick={() => pdfInputRef.current?.click()}
                     className="border-2 border-dashed border-indigo-300 dark:border-indigo-700 bg-indigo-50/50 dark:bg-indigo-950/30 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 rounded-2xl p-7 text-center cursor-pointer transition space-y-3"
@@ -1472,9 +1641,10 @@ export default function ImportModal({
                       ref={pdfInputRef}
                       type="file"
                       accept="application/pdf,.pdf"
+                      multiple
                       className="hidden"
                       onChange={(e) => {
-                        handleSelectPdf(e.target.files?.[0]);
+                        if (e.target.files?.length) handleSelectPdf(e.target.files);
                         e.target.value = '';
                       }}
                     />
@@ -1483,10 +1653,10 @@ export default function ImportModal({
                     </div>
                     <div className="space-y-1">
                       <p className="text-sm font-extrabold text-slate-900 dark:text-white">
-                        Kéo thả file PDF xuất từ OneNote vào đây (tối đa 40 trang)
+                        Kéo thả 1 hoặc NHIỀU file PDF xuất từ OneNote vào đây (tối đa 40 trang)
                       </p>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        AI Vision đọc trọn vẹn từng trang 1 → 2 → 3 → 4, rồi model 70B tự giải chi tiết mọi tình huống (Situation / Fall)
+                        Hỗ trợ chọn nhiều file PDF liên quan cùng lúc (đề + bài tập + bảng biểu) — tự giữ liền mạch trong 1 bài không tách lẻ!
                       </p>
                     </div>
                   </div>
@@ -1629,13 +1799,29 @@ export default function ImportModal({
 
                   {/* Groups to Keep */}
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
                       <h3 className="text-xs font-extrabold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5">
                         <Layers className="w-3.5 h-3.5" />
                         Bài lý thuyết & Tình huống đề xuất nạp ({selectedGroupsCount}/{pdfGroups.length})
                       </h3>
-                      <span className="text-[11px] text-slate-400">Bấm để tích chọn / bỏ chọn</span>
+                      <div className="flex items-center gap-2">
+                        {pdfGroups.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={mergeAllGroupsIntoOne}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold shadow-sm"
+                          >
+                            <GitMerge className="w-3.5 h-3.5" /> Gộp tất cả thành 1 bài duy nhất
+                          </button>
+                        )}
+                        <span className="text-[11px] text-slate-400">Bấm để tích chọn / bỏ chọn</span>
+                      </div>
                     </div>
+                    {pdfGroups.length > 1 && (
+                      <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl px-3 py-2">
+                        ⚠️ <strong>Lưu ý:</strong> Nếu các nhóm bên dưới dùng chung 1 Tình huống / 1 Văn bản luật (VD: Trang 1 đề + Trang 2 câu hỏi), hãy bấm <strong>Gộp tất cả thành 1 bài duy nhất</strong> để AI không bị mất dữ kiện!
+                      </p>
+                    )}
 
                     {pdfGroups.length === 0 ? (
                       <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs text-slate-500 text-center">
@@ -1643,7 +1829,7 @@ export default function ImportModal({
                       </div>
                     ) : (
                       <div className="space-y-2.5">
-                        {pdfGroups.map((g) => {
+                        {pdfGroups.map((g, gIdx) => {
                           const groupPageObjs = g.pageNums
                             .map((n) => pdfPages.find((p) => p.pageNum === n))
                             .filter(Boolean);
@@ -1687,19 +1873,34 @@ export default function ImportModal({
                                       </span>
                                     )}
                                   </div>
-                                  {groupPageObjs[0] && (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        openPdfPagePreview(groupPageObjs[0].pageNum, 'image');
-                                      }}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 text-[11px] font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 shrink-0"
-                                      title="Mở xem to từng trang & nội dung chữ AI đã đọc"
-                                    >
-                                      <Eye className="w-3.5 h-3.5" /> Xem & Soi
-                                    </button>
-                                  )}
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {gIdx > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          mergeGroupWithPrevious(gIdx);
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 shrink-0"
+                                        title="Gộp chung các trang của nhóm này vào bài ngay phía trên"
+                                      >
+                                        <GitMerge className="w-3 h-3" /> Gộp lên trên
+                                      </button>
+                                    )}
+                                    {groupPageObjs[0] && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          openPdfPagePreview(groupPageObjs[0].pageNum, 'image');
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 text-[11px] font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 shrink-0"
+                                        title="Mở xem to từng trang & nội dung chữ AI đã đọc"
+                                      >
+                                        <Eye className="w-3.5 h-3.5" /> Xem & Soi
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
                                 {g.title_vn && <p className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">{g.title_vn}</p>}
                                 <p className="text-[11px] text-slate-500 dark:text-slate-400">{g.reason_vn}</p>
