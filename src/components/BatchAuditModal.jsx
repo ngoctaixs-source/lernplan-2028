@@ -14,14 +14,42 @@ import {
   RefreshCw,
   FileWarning,
   Wrench,
+  GitMerge,
 } from 'lucide-react';
 import { callGeminiApi } from '../lib/api';
 
-const AUDIT_STORAGE_KEY = 'lernplan2028_batch_audit_v1';
+const AUDIT_STORAGE_KEY = 'lernplan2028_batch_audit_v3';
 
 // Phát hiện nhanh chữ tiếng Anh lọt vào sơ đồ (diagram_json) hoặc tiêu đề mục
 const ENGLISH_LEAK_RE =
   /\b(planning|preparation|execution|follow-up|dismantling|phases of|overview|summary|implementation|evaluation|step\s*[1-9])\b/i;
+
+// Phát hiện nhanh 0ms rác định dạng (HTML <u>, ```, Logo trường, Datum: ___, trùng lặp Ergänzung, lọt tiếng Việt vào khung Đức)
+const JUNK_OR_DUP_RE =
+  /(<\/?u>|<br\s*\/?>|```|\[Logo:|Staatliche Berufsschule|Datum:\s*_{3,}|Übersetzung\s*\(Vietnamese\)|Analyse\s*\(Vietnamese\)|chi phí thực tế vượt quá chi phí thực tế)/i;
+
+// Phát hiện nhanh 0ms lỗi dịch luật / thuế Đức kinh điển (Werbungskosten->quảng cáo, artistische->hài kịch, 5.000 € bịa, đảo ngược vai trò § 50a)
+const LAW_TRANSLATION_BUG_RE =
+  /(chi phí quảng cáo|hài kịch|yêu cầu bồi thường|5\.?000\s*€\s*(?:Jahreshonorar|mỗi năm)|Freigrenze\s*=\s*5\.?000|ohne Nachweis.*keine steuerpflichtige|Steuerfreibetrag.*250\s*€|§\s*8\s*Abs\.\s*1.*EStG|Arbeitgeber.*§\s*50a|Leistungsempfänger\s*=\s*(?:Schuldner|người nợ thuế))/i;
+
+// Phát hiện nhanh 0ms lỗi "quá nhiều từ" (nhồi toàn văn điều luật vô nghĩa như đáy biển / thềm lục địa / đảo nhân tạo / đoạn luật khổng lồ)
+const VERBOSE_LAW_BLOAT_RE =
+  /(Wirtschaftszone|Festlandsockel|Meeresboden|künstliche Inseln|thềm lục địa|đáy biển|đảo nhân tạo|vùng đặc quyền kinh tế|Toàn văn Luật §\s*1 EStG)/i;
+
+function extractSplitPdfInfo(sourceFiles = []) {
+  for (const raw of Array.isArray(sourceFiles) ? sourceFiles : []) {
+    const str = String(raw || '').trim();
+    const m = str.match(/^(.+?)\s*\(Tr\.?\s*(\d+)[^)]*\)\s*$/i);
+    if (m) {
+      const baseName = m[1].replace(/\s+/g, ' ').trim();
+      const firstPage = Number(m[2]) || 1;
+      if (baseName.length >= 3) {
+        return { baseKey: baseName.toLowerCase(), baseName, firstPage };
+      }
+    }
+  }
+  return null;
+}
 
 function formatAiModelLabel(raw = '') {
   const m = String(raw || '').trim();
@@ -118,6 +146,29 @@ function hasLocalEnglishLeak(lessonSections) {
   });
 }
 
+function detectLocalQualityFlags(lessonSections) {
+  const secs = lessonSections || [];
+  let hasJunk = false;
+  let hasLawBug = false;
+  let hasVerboseBloat = false;
+  let hasDupErgaenzung = false;
+
+  for (const sec of secs) {
+    const hDe = String(sec.heading_de || '');
+    const cDe = String(sec.content_de || '');
+    const cVn = String(sec.content_vn || '');
+    const all = `${hDe}
+${cDe}
+${cVn}`;
+    if (JUNK_OR_DUP_RE.test(all)) hasJunk = true;
+    if (LAW_TRANSLATION_BUG_RE.test(all)) hasLawBug = true;
+    if (VERBOSE_LAW_BLOAT_RE.test(all)) hasVerboseBloat = true;
+    if (cDe.length > 3200 || cVn.length > 3400) hasVerboseBloat = true;
+    if (/^Ergänzung:/i.test(hDe.trim()) && cDe.length > 500) hasDupErgaenzung = true;
+  }
+  return { hasJunk: hasJunk || hasDupErgaenzung, hasLawBug, hasVerboseBloat };
+}
+
 function loadAuditStore() {
   try {
     return JSON.parse(localStorage.getItem(AUDIT_STORAGE_KEY) || '{}') || {};
@@ -141,13 +192,16 @@ export default function BatchAuditModal({
   vocabularies = [],
   flashcards = [],
   quizQuestions = [],
+  lessonSourceFilesMap = {},
   onFetchLessonSource = null,
+  onMergeLessonGroup = null,
   onApplyLessonUpgrade,
   onReloadCurriculum,
   onOpenLesson,
   onClose,
 }) {
   const [subjectFilter, setSubjectFilter] = useState('all');
+  const [mergingSplits, setMergingSplits] = useState(false);
   const [autoFillStudyPack, setAutoFillStudyPack] = useState(true);
   const [auditMap, setAuditMap] = useState(() => loadAuditStore());
 
@@ -182,6 +236,86 @@ export default function BatchAuditModal({
     return m;
   }, [subjects]);
 
+  // Tự động phát hiện 0ms TẤT CẢ các cụm bài bị xé lẻ từ cùng 1 file PDF (VD: 3.3 Tr. 1, Tr. 2, Tr. 3) trên toàn bộ 105+ bài!
+  const splitPdfClusters = useMemo(() => {
+    const buckets = {};
+    lessons
+      .filter((l) => subjectFilter === 'all' || l.subject_id === subjectFilter)
+      .forEach((les) => {
+        const files = lessonSourceFilesMap[les.id] || (Array.isArray(les.source_files) ? les.source_files : []);
+        const info = extractSplitPdfInfo(files);
+        if (!info) return;
+        const key = `${les.subject_id || 'none'}::${info.baseKey}`;
+        if (!buckets[key]) {
+          buckets[key] = {
+            key,
+            baseName: info.baseName,
+            subject: subjectMap[les.subject_id] || null,
+            items: [],
+          };
+        }
+        buckets[key].items.push({ lesson: les, firstPage: info.firstPage });
+      });
+
+    return Object.values(buckets)
+      .filter((b) => b.items.length >= 2)
+      .map((b) => ({
+        ...b,
+        items: b.items.sort((a, b2) => a.firstPage - b2.firstPage || (a.lesson.sort_order || 0) - (b2.lesson.sort_order || 0)),
+      }));
+  }, [lessons, lessonSourceFilesMap, subjectFilter, subjectMap]);
+
+  const handleAutoMergeAllSplits = async () => {
+    if (!onMergeLessonGroup || splitPdfClusters.length === 0 || running || mergingSplits) return;
+    const totalSplitLessons = splitPdfClusters.reduce((acc, c) => acc + c.items.length, 0);
+    if (
+      !window.confirm(
+        `Tự động gộp sạch ${splitPdfClusters.length} cụm bài bị xé lẻ (gồm ${totalSplitLessons} bài lẻ) về lại đúng ${splitPdfClusters.length} bài hoàn chỉnh?
+
+Toàn bộ ảnh gốc (theo thứ tự Trang 1 → 2 → 3), từ vựng, Flashcards & tiến độ SRS sẽ được giữ nguyên!`
+      )
+    ) {
+      return;
+    }
+
+    setMergingSplits(true);
+    setBannerMsg('');
+    let mergedClusterCount = 0;
+    const mergedPrimaryIds = [];
+    try {
+      for (let i = 0; i < splitPdfClusters.length; i++) {
+        const cluster = splitPdfClusters[i];
+        setCurrentStepMsg(`Đang gộp tự động cụm ${i + 1}/${splitPdfClusters.length}: "${cluster.baseName}" (${cluster.items.length} bài lẻ)...`);
+        const orderedIds = cluster.items.map((it) => it.lesson.id);
+        const res = await onMergeLessonGroup(orderedIds, { silent: true });
+        if (res?.primaryLessonId) {
+          mergedClusterCount += 1;
+          mergedPrimaryIds.push(res.primaryLessonId);
+        }
+      }
+      // Xóa dấu đã kiểm cũ của các bài vừa gộp để hệ thống tự dựng lại liền mạch ở bước Quét & Vá
+      setAuditMap((prev) => {
+        const next = { ...prev };
+        mergedPrimaryIds.forEach((id) => delete next[id]);
+        saveAuditStore(next);
+        return next;
+      });
+      if (onReloadCurriculum) {
+        await onReloadCurriculum();
+      }
+      setBannerType('success');
+      setBannerMsg(
+        `Đã tự động gộp gọn ${mergedClusterCount} cụm bài tách lẻ! Giờ chỉ cần bấm "Bắt đầu Tự động Quét & Vá" để AI tự dựng lại sạch 100% toàn bộ các bài bị gộp, bị cụt hoặc bị dài quá.`
+      );
+    } catch (err) {
+      setBannerType('error');
+      setBannerMsg(err?.message || 'Có lỗi khi tự động gộp các bài tách lẻ.');
+    } finally {
+      setMergingSplits(false);
+      setCurrentStepMsg('');
+    }
+  };
+
   // Phân tích cục bộ 0ms toàn bộ danh sách bài học (không tốn token) để ưu tiên quét bài nghi ngờ thiếu trước!
   const lessonAnalysis = useMemo(() => {
     return lessons
@@ -198,16 +332,20 @@ export default function BatchAuditModal({
         const qCount = quizQuestions.filter((q) => q.lesson_id === les.id).length;
         const totalDeChars = lesSecs.reduce((acc, s) => acc + String(s.content_de || '').length, 0);
         const englishLeak = hasLocalEnglishLeak(lesSecs);
+        const { hasJunk, hasLawBug, hasVerboseBloat } = detectLocalQualityFlags(lesSecs);
         const thinStudyPack = vCount < 4 || cCount < 4 || qCount < 4;
         const suspiciousShort =
           lesSecs.length <= 2 ||
           (photos.length > 0 && totalDeChars < photos.length * 420) ||
-          totalDeChars < 500;
+          totalDeChars < 550;
 
         // Điểm ưu tiên (cao hơn -> quét & vá trước)
         let priority = 0;
+        if (hasLawBug) priority += 220;
+        if (hasVerboseBloat) priority += 180;
+        if (hasJunk) priority += 130;
         if (englishLeak) priority += 100;
-        if (suspiciousShort) priority += 50;
+        if (suspiciousShort) priority += 80;
         if (thinStudyPack) priority += 25;
 
         const savedRec = auditMap[les.id] || null;
@@ -222,6 +360,9 @@ export default function BatchAuditModal({
           qCount,
           totalDeChars,
           englishLeak,
+          hasJunk,
+          hasLawBug,
+          hasVerboseBloat,
           thinStudyPack,
           suspiciousShort,
           priority,
@@ -357,9 +498,61 @@ export default function BatchAuditModal({
 
         const needsStudyPack = autoFillStudyPack && thinStudyPack;
 
-        // TRƯỜNG HỢP A: Bài dán chữ (không có ảnh gốc) nhưng bị thiếu Từ vựng / Flashcard / Test
+        // TRƯỜNG HỢP A: Bài dán chữ (không có ảnh gốc) — vẫn tự sửa sạch nếu phát hiện lỗi luật/dịch/phình chữ/rác!
         if (photos.length === 0) {
-          if (needsStudyPack && lesSecs.length > 0) {
+          const textOnlyNeedsRepair = item.hasLawBug || item.hasVerboseBloat || item.hasJunk || englishLeak;
+          if (textOnlyNeedsRepair && lesSecs.length > 0) {
+            setCurrentStepMsg(`[${idx + 1}/${queue.length}] "${lesson.title_de}" (bài chữ có lỗi/phình dài) — Đang làm sạch & cô đọng chuẩn IHK...`);
+            const existingRawText = lesSecs
+              .map((s) => `## ${s.heading_de || ''}\n${s.content_de || ''}`)
+              .join('\n\n');
+            const aiRes = await callApiWithRetry(
+              'import_onenote',
+              {
+                rawText: `[LÀM SẠCH, SỬA LỖI LUẬT/DỊCH & CÔ ĐỌNG BÀI "${lesson.title_de}" — GỌT BỎ TOÀN VĂN LUẬT RÁC KIỂU ĐÁY BIỂN/THỀM LỤC ĐỊA, SỬA MỌI LỖI THUẬT NGỮ IHK, KHÔNG RÁC HTML]:\n\n${existingRawText}`,
+                images: [],
+                existingSubjects: subjects,
+                targetSubjectId: lesson.subject_id || null,
+                targetSubjectName: subject?.title_de || '',
+                teachingOnly: true,
+              },
+              { onWait: (m) => setCurrentStepMsg(`[${idx + 1}/${queue.length}] ${m}`), shouldStop }
+            );
+            const rebuiltLesson = Array.isArray(aiRes?.lessons) ? aiRes.lessons[0] : null;
+            const finalSections = Array.isArray(rebuiltLesson?.sections) ? rebuiltLesson.sections : [];
+            if (finalSections.length > 0) {
+              let sp = null;
+              if (needsStudyPack) {
+                try {
+                  const packDigest = finalSections.map((s) => `## ${s.heading_de || ''}\n${s.content_de || ''}\n${s.content_vn || ''}`).join('\n\n');
+                  sp = await callApiWithRetry('generate_study_pack', { lessonTitle: lesson.title_de, sectionsText: packDigest }, { onWait: (m) => setCurrentStepMsg(m), shouldStop });
+                } catch {
+                  // ignore
+                }
+              }
+              await onApplyLessonUpgrade({
+                lessonId: lesson.id,
+                updateMode: 'rewrite',
+                studyPackMode: sp ? 'merge' : 'keep_only',
+                keepOriginalTitle: true,
+                upgradedLesson: { ...rebuiltLesson, sections: finalSections },
+                studyPack: sp,
+                newlyArchivedPhotos: [],
+                addedSourceFiles: [],
+                silent: true,
+              });
+              patchedDirtyRef.current = true;
+              patchedCount++;
+              updateRecord(lesson.id, {
+                status: 'patched',
+                coverage: 100,
+                missingCount: 0,
+                patchedMode: 'rewrite_text_only',
+                model: aiRes?._model || '',
+                summary: `Đã làm sạch & cô đọng bài dán chữ (${finalSections.length} mục chuẩn IHK).`,
+              });
+            }
+          } else if (needsStudyPack && lesSecs.length > 0) {
             setCurrentStepMsg(`[${idx + 1}/${queue.length}] "${lesson.title_de}": Đang bổ sung Từ vựng / Flashcard / Test còn thiếu...`);
             const digest = lesSecs
               .map((s) => `## ${s.heading_de || ''}\n${s.content_de || ''}\n${s.content_vn || ''}`)
@@ -439,14 +632,14 @@ export default function BatchAuditModal({
           continue;
         }
 
-        // Bước 2: Đối chiếu 100% bài hiện tại với văn bản OCR gốc
+        // Bước 2: Thẩm định song ngữ DE + VN (soát đủ ý, đúng luật/thuế Đức, đúng dịch thuật & sạch rác)
         setCurrentStepMsg(
-          `[${idx + 1}/${queue.length}] "${lesson.title_de}" — Đang đối chiếu từng mục với bản gốc...`
+          `[${idx + 1}/${queue.length}] "${lesson.title_de}" — Đang thẩm định luật, số liệu & bản dịch DE/VN...`
         );
         const currentDigest = lesSecs
           .map(
             (s, si) =>
-              `## ${si + 1}. ${s.heading_de || ''}\n${s.content_de || ''}${
+              `## ${si + 1}. ${s.heading_de || ''}\n[DE]:\n${s.content_de || ''}\n[VN]:\n${s.content_vn || ''}${
                 s.diagram_json ? `\n[Diagramm JSON]: ${JSON.stringify(s.diagram_json)}` : ''
               }`
           )
@@ -465,11 +658,29 @@ export default function BatchAuditModal({
         let lessonModel = auditRes?._model || '';
         if (lessonModel) setActiveModelName(lessonModel);
         const missingItems = Array.isArray(auditRes?.missing_items) ? auditRes.missing_items : [];
+        const criticalErrors = Array.isArray(auditRes?.critical_errors) ? auditRes.critical_errors : [];
         const coverage = Number(auditRes?.coverage_percent ?? (missingItems.length === 0 ? 100 : 60));
         const hasEnglish = Boolean(auditRes?.has_english_leak) || englishLeak;
-        const hasMissing = auditRes?.is_complete === false || missingItems.length > 0;
+        const hasFactOrTransErr = Boolean(auditRes?.has_factual_or_translation_errors) || item.hasLawBug || criticalErrors.length > 0;
+        const hasJunkOrDup = Boolean(auditRes?.has_junk_or_duplication) || item.hasJunk;
+        const hasBloat = Boolean(auditRes?.has_verbose_law_bloat) || item.hasVerboseBloat;
+        const isStubby = Boolean(auditRes?.is_too_short_or_stubby) || item.suspiciousShort;
+        const hasMissing =
+          auditRes?.is_complete === false ||
+          missingItems.length > 0 ||
+          hasFactOrTransErr ||
+          hasJunkOrDup ||
+          hasBloat ||
+          isStubby;
+        const forceFullRewrite =
+          Boolean(auditRes?.needs_full_rewrite) ||
+          hasEnglish ||
+          hasFactOrTransErr ||
+          hasJunkOrDup ||
+          hasBloat ||
+          isStubby;
 
-        // Nếu bài ĐÃ ĐỦ 100% & không dính tiếng Anh & đủ bộ luyện tập -> Đánh dấu XANH, qua bài kế tiếp!
+        // Nếu bài ĐÃ ĐỦ 100%, chuẩn luật/dịch, sạch rác & đủ bộ luyện tập -> Đánh dấu XANH, qua bài kế tiếp!
         if (!hasMissing && !hasEnglish && !needsStudyPack) {
           okCount++;
           updateRecord(lesson.id, {
@@ -477,14 +688,14 @@ export default function BatchAuditModal({
             coverage: Math.max(95, coverage),
             missingCount: 0,
             model: lessonModel,
-            summary: auditRes?.summary_vn || 'Đã đối chiếu với bản gốc: đầy đủ 100%, không sót ý & không dính tiếng Anh.',
+            summary: auditRes?.summary_vn || 'Đã thẩm định DE+VN: đủ 100%, chuẩn luật/toán IHK, sạch rác.',
           });
           processed++;
           setSessionStats({ processed, total: queue.length, patched: patchedCount, ok: okCount, errors: errCount });
           continue;
         }
 
-        // Bước 3: TỰ ĐỘNG VÁ BÀI THIẾU!
+        // Bước 3: TỰ ĐỘNG VÁ BÀI THIẾU / SAI LUẬT / SAI DỊCH / DÍNH RÁC!
         let studyPack = null;
 
         if (!hasMissing && !hasEnglish && needsStudyPack) {
@@ -518,20 +729,33 @@ export default function BatchAuditModal({
             patchedMode: 'study_pack',
             summary: `Nội dung bài đã đủ 100%; vừa tự bổ sung thêm Từ vựng/Flashcards/Bài Test (trước đó: ${vCount} từ · ${cCount} thẻ · ${qCount} test).`,
           });
-        } else if (hasEnglish || coverage < 75 || lesSecs.length <= 2 || missingItems.length >= 3) {
-          // VÁ TOÀN DIỆN (Dựng lại sạch 100% từ bản OCR gốc + Hậu kiểm vá bù lần 2!)
-          const reasonTag = hasEnglish
-            ? 'dính tiếng Anh / thiếu ý'
-            : `thiếu ${missingItems.length} ý (chỉ đạt ${coverage}%)`;
+        } else if (forceFullRewrite || coverage < 75 || lesSecs.length <= 2 || missingItems.length >= 3) {
+          // VÁ TOÀN DIỆN (Dựng lại sạch 100% từ bản OCR gốc + truyền rõ danh sách lỗi luật/dịch/rác cần sửa!)
+          const reasons = [];
+          if (hasFactOrTransErr) reasons.push('lỗi luật/toán/dịch VN');
+          if (hasBloat) reasons.push('quá dài/nhồi toàn văn luật');
+          if (isStubby) reasons.push('ngắn cụt/thiếu nội dung');
+          if (hasJunkOrDup) reasons.push('rác định dạng/trùng lặp');
+          if (hasEnglish) reasons.push('dính tiếng Anh');
+          if (missingItems.length > 0) reasons.push(`thiếu ${missingItems.length} ý`);
+          const reasonTag = reasons.length > 0 ? reasons.join(', ') : `chỉ đạt ${coverage}%`;
+
+          const errGuidance = [...criticalErrors, ...missingItems.map((m) => `${m.heading_de}: ${m.missing_details_vn}`)]
+            .filter(Boolean)
+            .slice(0, 6)
+            .join('\n- ');
+
           setCurrentStepMsg(
-            `[${idx + 1}/${queue.length}] "${lesson.title_de}" (${reasonTag}) — Đang dựng lại 100% từ ảnh gốc...`
+            `[${idx + 1}/${queue.length}] "${lesson.title_de}" (${reasonTag}) — Đang dựng lại sạch 100% từ ảnh gốc...`
           );
 
           await sleep(1400);
           const aiRes = await callApiWithRetry(
             'import_onenote',
             {
-              rawText: `[TÀI LIỆU GỐC HOÀN CHỈNH CỦA BÀI "${lesson.title_de}" — DỰNG LẠI ĐẦY ĐỦ 100% MỌI MỤC & MỌI GẠCH ĐẦU DÒNG, KHÔNG CẮT XÉN, 0% TIẾNG ANH!]\n\n${cleanOcrSource}`,
+              rawText: `[DỰNG LẠI SẠCH 100% BÀI "${lesson.title_de}" THEO CHUẨN LUẬT/THUẾ IHK ĐỨC — KHẮC PHỤC TRIỆT ĐỂ CÁC LỖI SAU]:\n${
+                errGuidance ? `- ${errGuidance}\n\n` : ''
+              }[TÀI LIỆU GỐC HOÀN CHỈNH]:\n${cleanOcrSource}`,
               images: [],
               existingSubjects: subjects,
               targetSubjectId: lesson.subject_id || null,
@@ -819,6 +1043,54 @@ export default function BatchAuditModal({
 
         {/* Body */}
         <div className="p-5 overflow-y-auto flex-1 space-y-4">
+          {/* CẢNH BÁO TỰ ĐỘNG 0ms: PHÁT HIỆN CÁC CỤM BÀI BỊ XÉ LẺ TỪ CÙNG 1 FILE PDF -> 1 BẤM GỘP SẠCH! */}
+          {splitPdfClusters.length > 0 && onMergeLessonGroup && (
+            <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/50 border-2 border-amber-400 dark:border-amber-700 space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="space-y-0.5 text-xs">
+                  <p className="font-extrabold text-amber-950 dark:text-amber-100 flex items-center gap-1.5">
+                    <GitMerge className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                    Tự động phát hiện {splitPdfClusters.length} cụm bài bị xé lẻ từ cùng 1 file PDF!
+                  </p>
+                  <p className="text-[11px] text-amber-800 dark:text-amber-200">
+                    Bấm 1 nút để app tự gom sạch các cụm bị tách (VD: <code>{splitPdfClusters[0].baseName}</code>) về đúng 1 bài trước khi quét sửa — bạn không cần tự đi tìm trong {lessons.length} bài!
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={running || mergingSplits}
+                  onClick={handleAutoMergeAllSplits}
+                  className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-40 text-white text-xs font-extrabold shadow-sm inline-flex items-center gap-1.5 shrink-0"
+                >
+                  {mergingSplits ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" /> Đang gộp tự động...
+                    </>
+                  ) : (
+                    <>
+                      <GitMerge className="w-3.5 h-3.5" /> Gộp tự động cả {splitPdfClusters.length} cụm
+                    </>
+                  )}
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {splitPdfClusters.slice(0, 6).map((c) => (
+                  <span
+                    key={c.key}
+                    className="px-2 py-0.5 rounded-lg bg-white/80 dark:bg-slate-900/80 border border-amber-300 dark:border-amber-800 text-[10px] font-bold text-amber-900 dark:text-amber-200"
+                  >
+                    {c.baseName} ({c.items.length} bài lẻ)
+                  </span>
+                ))}
+                {splitPdfClusters.length > 6 && (
+                  <span className="text-[10px] font-bold text-amber-700 dark:text-amber-300 self-center">
+                    +{splitPdfClusters.length - 6} cụm khác...
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Controls & Stats Summary */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
@@ -1021,7 +1293,7 @@ export default function BatchAuditModal({
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300">
                             <FileWarning className="w-3 h-3" /> Không ảnh gốc
                           </span>
-                        ) : (englishLeak || suspiciousShort || thinStudyPack) ? (
+                        ) : (item.hasLawBug || item.hasVerboseBloat || item.hasJunk || englishLeak || suspiciousShort || thinStudyPack) ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-500 text-white">
                             <AlertTriangle className="w-3 h-3" /> Ưu tiên vá trước
                           </span>
@@ -1042,6 +1314,26 @@ export default function BatchAuditModal({
                         {record?.model && (
                           <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/70">
                             {formatAiModelLabel(record.model)}
+                          </span>
+                        )}
+                        {item.hasLawBug && !st && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-600 text-white">
+                            Nghi lỗi luật/dịch
+                          </span>
+                        )}
+                        {item.hasVerboseBloat && !st && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-purple-600 text-white">
+                            Quá dài/nhồi luật
+                          </span>
+                        )}
+                        {suspiciousShort && !st && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-orange-500 text-white">
+                            Ngắn cụt/thiếu bài
+                          </span>
+                        )}
+                        {item.hasJunk && !st && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300">
+                            Dính rác/lặp
                           </span>
                         )}
                         {englishLeak && !st && (
