@@ -87,6 +87,8 @@ const LOCAL_CURRICULUM_CACHE_KEY = 'lernplan2028_curriculum_cache_v1';
 const LOCAL_SOURCE_FILES_CACHE_KEY = 'lernplan2028_source_files_v1';
 // CHỈ tải các cột nhẹ của bảng lessons khi mở web — KHÔNG tải cột source_image_url (hàng chục MB ảnh base64!) để web vào trong 0.2s không bao giờ rớt kết nối!
 const LESSON_LIGHT_COLS = 'id, subject_id, title_de, title_vn, level, sort_order, overview_de, overview_vn, created_at';
+// Nếu người dùng đã chạy đoạn SQL thêm cột nhẹ `source_files` -> hiện 100% nhãn file gốc ngay 0ms khi mở app mà vẫn KHÔNG tải ảnh!
+const LESSON_LIGHT_COLS_WITH_FILES = `${LESSON_LIGHT_COLS}, source_files`;
 
 async function runSupabaseWithRetry(queryFn, { retries = 3 } = {}) {
   let lastRes = { data: null, error: null };
@@ -415,6 +417,12 @@ export default function App() {
       return {};
     }
   });
+  const hasSourceFilesColRef = useRef(true);
+
+  // Chế độ Gộp bài tách lẻ (cho phép chọn nhiều bài bị xé lẻ từ cùng 1 file PDF -> gộp thành 1 bài duy nhất!)
+  const [mergeLessonsMode, setMergeLessonsMode] = useState(false);
+  const [selectedMergeLessonIds, setSelectedMergeLessonIds] = useState([]);
+  const [mergingLessons, setMergingLessons] = useState(false);
 
   // Private User Data
   const [progressMap, setProgressMap] = useState({}); // { [cardId]: { status, interval_days, next_review_at, repetitions, ease_factor } }
@@ -916,16 +924,38 @@ export default function App() {
               .order('id', { ascending: true }),
           { dedupeKey: 'id' }
         ),
-        fetchAllSupabaseRows(
-          () =>
-            supabase
-              .from('lessons')
-              .select(LESSON_LIGHT_COLS)
-              .order('sort_order', { ascending: true })
-              .order('created_at', { ascending: true })
-              .order('id', { ascending: true }),
-          { dedupeKey: 'id' }
-        ),
+        (async () => {
+          if (hasSourceFilesColRef.current) {
+            const withFilesRes = await fetchAllSupabaseRows(
+              () =>
+                supabase
+                  .from('lessons')
+                  .select(LESSON_LIGHT_COLS_WITH_FILES)
+                  .order('sort_order', { ascending: true })
+                  .order('created_at', { ascending: true })
+                  .order('id', { ascending: true }),
+              { retries: 1, dedupeKey: 'id' }
+            );
+            if (!withFilesRes.error) return withFilesRes;
+            const errMsg = String(withFilesRes.error?.message || '');
+            const errCode = String(withFilesRes.error?.code || '');
+            if (errCode === '42703' || /source_files.*does not exist|column.*source_files/i.test(errMsg)) {
+              hasSourceFilesColRef.current = false;
+            } else {
+              return withFilesRes;
+            }
+          }
+          return fetchAllSupabaseRows(
+            () =>
+              supabase
+                .from('lessons')
+                .select(LESSON_LIGHT_COLS)
+                .order('sort_order', { ascending: true })
+                .order('created_at', { ascending: true })
+                .order('id', { ascending: true }),
+            { dedupeKey: 'id' }
+          );
+        })(),
         fetchAllSupabaseRows(
           () =>
             supabase
@@ -1213,14 +1243,23 @@ export default function App() {
   );
   const activeSourceImages = activeSourceMeta.photos;
   const activeSourceFiles =
-    activeSourceMeta.sourceFiles.length > 0
+    Array.isArray(activeLesson?.source_files) && activeLesson.source_files.length > 0
+      ? normalizeSourceFilesList(activeLesson.source_files)
+      : activeSourceMeta.sourceFiles.length > 0
       ? activeSourceMeta.sourceFiles
       : (activeLessonId && sourceFilesCache[activeLessonId]) || [];
 
-  // Map nhanh lessonId -> danh sách tên file gốc (đọc từ cache nhẹ + cache ảnh đã mở)
+  // Map nhanh lessonId -> danh sách tên file gốc (ưu tiên cột nhẹ source_files từ Supabase -> hiện ngay 0ms trên mọi máy!)
   const lessonSourceFilesMap = useMemo(() => {
     const m = {};
     lessons.forEach((l) => {
+      const fromCol = Array.isArray(l.source_files) && l.source_files.length > 0
+        ? normalizeSourceFilesList(l.source_files)
+        : [];
+      if (fromCol.length > 0) {
+        m[l.id] = fromCol;
+        return;
+      }
       const cachedRaw = lessonSourceCache[l.id] ?? l.source_image_url;
       const fromRaw = cachedRaw ? parseLessonSourceMeta(cachedRaw).sourceFiles : [];
       m[l.id] = fromRaw.length > 0 ? fromRaw : sourceFilesCache[l.id] || [];
@@ -1773,20 +1812,30 @@ ${cleanReply}`;
       const les = aiResult.lessons[i];
       const level = ['foundation', 'connected', 'advanced'].includes(les.level) ? les.level : 'foundation';
 
-      const { data: createdLesson, error: lesErr } = await supabase
+      const cleanSourceFiles = normalizeSourceFilesList(options.sourceFiles || []);
+      const baseInsertPayload = {
+        subject_id: subjectId,
+        title_de: les.title_de,
+        title_vn: les.title_vn || '',
+        level,
+        sort_order: existingLessonCount + i + 1,
+        overview_de: les.overview_de || '',
+        overview_vn: les.overview_vn || '',
+        source_image_url: serializedSourceImages,
+        ...(hasSourceFilesColRef.current ? { source_files: cleanSourceFiles } : {}),
+      };
+      let { data: createdLesson, error: lesErr } = await supabase
         .from('lessons')
-        .insert({
-          subject_id: subjectId,
-          title_de: les.title_de,
-          title_vn: les.title_vn || '',
-          level,
-          sort_order: existingLessonCount + i + 1,
-          overview_de: les.overview_de || '',
-          overview_vn: les.overview_vn || '',
-          source_image_url: serializedSourceImages,
-        })
+        .insert(baseInsertPayload)
         .select()
         .single();
+      if (lesErr && hasSourceFilesColRef.current && /source_files/i.test(String(lesErr.message || ''))) {
+        hasSourceFilesColRef.current = false;
+        const { source_files: _ignored, ...fallbackPayload } = baseInsertPayload;
+        const retryIns = await supabase.from('lessons').insert(fallbackPayload).select().single();
+        createdLesson = retryIns.data;
+        lesErr = retryIns.error;
+      }
       if (lesErr) throw lesErr;
       if (!firstCreatedLessonId) firstCreatedLessonId = createdLesson.id;
       if (serializedSourceImages) {
@@ -1928,6 +1977,9 @@ ${cleanReply}`;
     const lessonUpdatePayload = {};
     if (newlyArchivedPhotos.length > 0 || (addedSourceFiles || []).length > 0 || serializedPhotos) {
       lessonUpdatePayload.source_image_url = serializedPhotos;
+      if (hasSourceFilesColRef.current) {
+        lessonUpdatePayload.source_files = mergedSourceFiles;
+      }
     }
     if (updateMode === 'rewrite') {
       if (!keepOriginalTitle && upgradedLesson?.title_de) {
@@ -1942,10 +1994,16 @@ ${cleanReply}`;
       }
     }
     if (Object.keys(lessonUpdatePayload).length > 0) {
-      const { error: lesUpdErr } = await supabase
+      let { error: lesUpdErr } = await supabase
         .from('lessons')
         .update(lessonUpdatePayload)
         .eq('id', lessonId);
+      if (lesUpdErr && hasSourceFilesColRef.current && /source_files/i.test(String(lesUpdErr.message || ''))) {
+        hasSourceFilesColRef.current = false;
+        const { source_files: _ignored, ...fallbackUpd } = lessonUpdatePayload;
+        const retryUpd = await supabase.from('lessons').update(fallbackUpd).eq('id', lessonId);
+        lesUpdErr = retryUpd.error;
+      }
       if (lesUpdErr) throw lesUpdErr;
       if (lessonUpdatePayload.source_image_url !== undefined) {
         setLessonSourceCache((prev) => ({ ...prev, [lessonId]: lessonUpdatePayload.source_image_url }));
@@ -2442,14 +2500,24 @@ ${item.text}`
       photos: oldMeta.photos,
       sourceFiles: parsedFiles,
     });
-    const { error } = await supabase
+    const tagUpdPayload = {
+      source_image_url: serialized,
+      ...(hasSourceFilesColRef.current ? { source_files: parsedFiles } : {}),
+    };
+    let { error } = await supabase
       .from('lessons')
-      .update({ source_image_url: serialized })
+      .update(tagUpdPayload)
       .eq('id', lessonId);
+    if (error && hasSourceFilesColRef.current && /source_files/i.test(String(error.message || ''))) {
+      hasSourceFilesColRef.current = false;
+      const retryTag = await supabase.from('lessons').update({ source_image_url: serialized }).eq('id', lessonId);
+      error = retryTag.error;
+    }
     if (error) {
       showToast(error.message || 'Không lưu được nhãn file gốc.', 'error');
       return;
     }
+    setLessons((prev) => prev.map((l) => (l.id === lessonId ? { ...l, source_files: parsedFiles } : l)));
     setLessonSourceCache((prev) => ({ ...prev, [lessonId]: serialized }));
     persistSourceFilesForLesson(lessonId, parsedFiles);
     setEditingSourceTagLessonId(null);
@@ -2466,6 +2534,150 @@ ${item.text}`
     }
     await loadCurriculum();
     showToast('Đã xóa bài học.');
+  };
+
+  // ==================== ADMIN: GỘP CÁC BÀI TÁCH LẺ TỪ CÙNG 1 FILE PDF THÀNH 1 BÀI DUY NHẤT ====================
+  const handleToggleMergeLesson = (lessonId) => {
+    setSelectedMergeLessonIds((prev) =>
+      prev.includes(lessonId) ? prev.filter((id) => id !== lessonId) : [...prev, lessonId]
+    );
+  };
+
+  const mergeLessonsByIds = async (orderedIds, { silent = false } = {}) => {
+    if (!isAdmin || !supabase || !Array.isArray(orderedIds) || orderedIds.length < 2) return null;
+    const orderedLessons = orderedIds
+      .map((id) => lessons.find((l) => l.id === id))
+      .filter(Boolean);
+    if (orderedLessons.length < 2) return null;
+
+    const primaryLesson = orderedLessons[0];
+    const donorLessons = orderedLessons.slice(1);
+
+    // 1. Tải đầy đủ ảnh bản gốc + nhãn file của TẤT CẢ các bài được chọn theo đúng thứ tự 1 -> 2 -> 3
+    const allPhotos = [];
+    const allFiles = [];
+    for (const les of orderedLessons) {
+      const raw = await fetchLessonSourceRaw(les.id);
+      const meta = parseLessonSourceMeta(raw);
+      meta.photos.forEach((ph) => allPhotos.push(ph));
+      const colFiles = Array.isArray(les.source_files) ? les.source_files : [];
+      [...colFiles, ...meta.sourceFiles].forEach((f) => {
+        const clean = String(f || '').replace(/\s*\(Tr\.?\s*[\d,\s-]+\)\s*$/i, '').trim();
+        if (clean) allFiles.push(clean);
+      });
+    }
+
+    const relabeledPhotos = allPhotos.slice(0, 10).map((ph, idx) => ({
+      url: ph.url,
+      label: `Trang ${idx + 1}`,
+    }));
+    const mergedSourceFiles = normalizeSourceFilesList(allFiles);
+    const serialized = serializeLessonSourceMeta({
+      photos: relabeledPhotos,
+      sourceFiles: mergedSourceFiles,
+    });
+
+    // 2. Nối tuần tự sort_order của lesson_sections từ các bài phụ sang bài chính
+    const primarySecs = sections
+      .filter((s) => s.lesson_id === primaryLesson.id)
+      .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
+    let nextSecOrder = primarySecs.length;
+
+    for (const donor of donorLessons) {
+      const donorSecs = sections
+        .filter((s) => s.lesson_id === donor.id)
+        .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
+      for (const sec of donorSecs) {
+        nextSecOrder += 1;
+        await supabase
+          .from('lesson_sections')
+          .update({ lesson_id: primaryLesson.id, sort_order: nextSecOrder })
+          .eq('id', sec.id);
+      }
+
+      // Chuyển toàn bộ từ vựng, Flashcards, câu Test, lịch sử làm bài & câu sai sang bài chính
+      await Promise.all([
+        supabase
+          .from('vocabularies')
+          .update({ lesson_id: primaryLesson.id, subject_id: primaryLesson.subject_id })
+          .eq('lesson_id', donor.id),
+        supabase
+          .from('flashcards')
+          .update({ lesson_id: primaryLesson.id, subject_id: primaryLesson.subject_id })
+          .eq('lesson_id', donor.id),
+        supabase
+          .from('quiz_questions')
+          .update({ lesson_id: primaryLesson.id })
+          .eq('lesson_id', donor.id),
+        supabase
+          .from('user_quiz_attempts')
+          .update({ lesson_id: primaryLesson.id })
+          .eq('lesson_id', donor.id),
+        supabase
+          .from('user_wrong_questions')
+          .update({ lesson_id: primaryLesson.id, subject_id: primaryLesson.subject_id })
+          .eq('lesson_id', donor.id),
+      ]);
+    }
+
+    // 3. Cập nhật ảnh gốc gộp + nhãn file cho bài chính
+    const primaryUpd = {
+      source_image_url: serialized,
+      ...(hasSourceFilesColRef.current ? { source_files: mergedSourceFiles } : {}),
+    };
+    let { error: primErr } = await supabase.from('lessons').update(primaryUpd).eq('id', primaryLesson.id);
+    if (primErr && hasSourceFilesColRef.current && /source_files/i.test(String(primErr.message || ''))) {
+      hasSourceFilesColRef.current = false;
+      const retryPrim = await supabase
+        .from('lessons')
+        .update({ source_image_url: serialized })
+        .eq('id', primaryLesson.id);
+      primErr = retryPrim.error;
+    }
+    if (primErr) throw primErr;
+
+    // 4. Xóa các bài lẻ đã gom xong
+    for (const donor of donorLessons) {
+      await supabase.from('lessons').delete().eq('id', donor.id);
+    }
+
+    setLessonSourceCache((prev) => ({ ...prev, [primaryLesson.id]: serialized }));
+    persistSourceFilesForLesson(primaryLesson.id, mergedSourceFiles);
+
+    if (!silent) {
+      await loadCurriculum();
+    }
+    return {
+      primaryLessonId: primaryLesson.id,
+      mergedCount: orderedLessons.length,
+      photoCount: relabeledPhotos.length,
+    };
+  };
+
+  const handleMergeSelectedLessons = async () => {
+    if (!isAdmin || !supabase || selectedMergeLessonIds.length < 2) return;
+    const primaryLesson = lessons.find((l) => l.id === selectedMergeLessonIds[0]);
+    if (!primaryLesson) return;
+
+    const confirmMsg = `Gộp ${selectedMergeLessonIds.length} bài thành 1 bài duy nhất giữ tại "${primaryLesson.title_de}"?\n\nToàn bộ ảnh gốc, mục nội dung, từ vựng, Flashcards & câu Test của ${selectedMergeLessonIds.length - 1} bài kia sẽ được gom chung theo đúng thứ tự bạn đã chọn rồi xóa các bài lẻ thừa.`;
+    if (!window.confirm(confirmMsg)) return;
+
+    setMergingLessons(true);
+    try {
+      const res = await mergeLessonsByIds(selectedMergeLessonIds, { silent: false });
+      setMergeLessonsMode(false);
+      setSelectedMergeLessonIds([]);
+      if (res) {
+        showToast(
+          `Đã gộp ${res.mergedCount} bài thành 1 bài (${res.photoCount} trang ảnh gốc)! Bấm "Quét & Vá tự động" hoặc "Cập nhật bài" để AI dựng lại liền mạch 100%.`
+        );
+        openLesson(res.primaryLessonId, 'study');
+      }
+    } catch (err) {
+      showToast(err?.message || 'Lỗi khi gộp bài học.', 'error');
+    } finally {
+      setMergingLessons(false);
+    }
   };
 
   // ==================== ADMIN: VOCAB, CARDS, QUIZ APPEND, MOCK EXAMS ====================
@@ -3216,10 +3428,24 @@ ${item.text}`
                     <>
                       <button
                         onClick={() => openOverlay('batchAudit', () => setShowBatchAuditModal(true))}
-                        title="Tự động quét 100% bài học đối chiếu với ảnh bản gốc và tự vá mọi bài thiếu / dính tiếng Anh"
+                        title="Tự động quét 100% bài học đối chiếu với ảnh bản gốc, thẩm định luật/toán/dịch VN và tự vá mọi bài lỗi"
                         className="px-3 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-extrabold rounded-xl flex items-center gap-1.5 shadow-sm transition"
                       >
                         <ShieldCheck className="w-3.5 h-3.5" /> Quét & Vá tự động
+                      </button>
+                      <button
+                        onClick={() => {
+                          setMergeLessonsMode((v) => !v);
+                          setSelectedMergeLessonIds([]);
+                        }}
+                        title="Chọn các bài bị tách lẻ từ cùng 1 file (VD: 3.3 Tr. 1 + Tr. 2 + Tr. 3) để gộp lại thành 1 bài duy nhất"
+                        className={`px-3 py-2 text-xs font-bold rounded-xl flex items-center gap-1.5 border transition ${
+                          mergeLessonsMode
+                            ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
+                            : 'bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                        }`}
+                      >
+                        <GitMerge className="w-3.5 h-3.5" /> {mergeLessonsMode ? 'Đang chọn gộp bài' : 'Gộp bài tách lẻ'}
                       </button>
                       <button
                         onClick={() => {
@@ -3249,6 +3475,50 @@ ${item.text}`
                   </button>
                 </div>
               </div>
+
+              {/* Thanh điều khiển chế độ Gộp bài tách lẻ */}
+              {isAdmin && mergeLessonsMode && (
+                <div className="sticky top-16 z-20 p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/85 backdrop-blur border-2 border-amber-400 dark:border-amber-700 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5 text-xs">
+                    <p className="font-extrabold text-amber-950 dark:text-amber-100 flex items-center gap-1.5">
+                      <GitMerge className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                      Chế độ Gộp bài tách lẻ ({selectedMergeLessonIds.length} bài đã chọn)
+                    </p>
+                    <p className="text-[11px] text-amber-800 dark:text-amber-200">
+                      Bấm lần lượt vào các bài theo đúng thứ tự <strong>Trang 1 → Trang 2 → Trang 3</strong> (VD: 3 bài <code>3.3 Ausländersteuer</code>) để gom đủ toàn bộ ảnh gốc về 1 bài duy nhất.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={mergingLessons}
+                      onClick={() => {
+                        setMergeLessonsMode(false);
+                        setSelectedMergeLessonIds([]);
+                      }}
+                      className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-xs font-bold text-slate-700 dark:text-slate-200"
+                    >
+                      Hủy
+                    </button>
+                    <button
+                      type="button"
+                      disabled={mergingLessons || selectedMergeLessonIds.length < 2}
+                      onClick={handleMergeSelectedLessons}
+                      className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-40 text-white text-xs font-extrabold shadow-sm inline-flex items-center gap-1.5"
+                    >
+                      {mergingLessons ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" /> Đang gộp...
+                        </>
+                      ) : (
+                        <>
+                          <GitMerge className="w-3.5 h-3.5" /> Gộp {selectedMergeLessonIds.length} bài thành 1 bài
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Admin hint if not logged in */}
               {!isAdmin && (
@@ -3736,15 +4006,30 @@ ${item.text}`
                                   const latestAttempt = quizAttempts.find((a) => a.lesson_id === les.id);
                                   const lesSourceFiles = lessonSourceFilesMap[les.id] || [];
 
+                                  const mergeOrderIdx = mergeLessonsMode ? selectedMergeLessonIds.indexOf(les.id) : -1;
+                                  const isSelectedForMerge = mergeOrderIdx !== -1;
+
                                   return (
                                     <div
                                       key={les.id}
-                                      onClick={() => openLesson(les.id)}
-                                      className="p-4 sm:px-6 hover:bg-indigo-50/40 dark:hover:bg-indigo-950/30 transition cursor-pointer flex items-center justify-between gap-3 group"
+                                      onClick={() => (mergeLessonsMode ? handleToggleMergeLesson(les.id) : openLesson(les.id))}
+                                      className={`p-4 sm:px-6 transition cursor-pointer flex items-center justify-between gap-3 group ${
+                                        isSelectedForMerge
+                                          ? 'bg-amber-50/90 dark:bg-amber-950/40 ring-1 ring-inset ring-amber-400 dark:ring-amber-700'
+                                          : 'hover:bg-indigo-50/40 dark:hover:bg-indigo-950/30'
+                                      }`}
                                     >
                                       <div className="flex items-start gap-3.5 min-w-0">
-                                        <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 group-hover:bg-indigo-600 group-hover:text-white text-slate-700 dark:text-slate-300 font-bold text-xs flex items-center justify-center shrink-0 mt-0.5 transition">
-                                          {idx + 1}
+                                        <div
+                                          className={`w-8 h-8 rounded-xl font-bold text-xs flex items-center justify-center shrink-0 mt-0.5 transition ${
+                                            mergeLessonsMode
+                                              ? isSelectedForMerge
+                                                ? 'bg-amber-600 text-white shadow-sm'
+                                                : 'bg-white dark:bg-slate-900 border-2 border-dashed border-amber-400 text-amber-600'
+                                              : 'bg-slate-100 dark:bg-slate-800 group-hover:bg-indigo-600 group-hover:text-white text-slate-700 dark:text-slate-300'
+                                          }`}
+                                        >
+                                          {mergeLessonsMode ? (isSelectedForMerge ? `#${mergeOrderIdx + 1}` : '+') : idx + 1}
                                         </div>
                                         <div className="min-w-0 space-y-1">
                                           <div className="flex items-center gap-2 flex-wrap">
@@ -5097,7 +5382,9 @@ ${item.text}`
           vocabularies={vocabularies}
           flashcards={flashcards}
           quizQuestions={quizQuestions}
+          lessonSourceFilesMap={lessonSourceFilesMap}
           onFetchLessonSource={fetchLessonSourceRaw}
+          onMergeLessonGroup={mergeLessonsByIds}
           onApplyLessonUpgrade={handleApplyLessonUpgrade}
           onReloadCurriculum={loadCurriculum}
           onOpenLesson={(lid) => openLesson(lid, 'study')}
