@@ -106,6 +106,116 @@ function cleanJsonString(raw) {
 }
 
 // =============================================================================
+// BỘ LÀM SẠCH OUTPUT MÁY CHỦ (GỠ THẺ HTML <u>, RÁC ONENOTE, CODE FENCE ```, LẪN NGÔN NGỮ)
+// =============================================================================
+function sanitizeSectionMarkdown(raw = '', { isGerman = false } = {}) {
+  let s = String(raw || '');
+  if (!s.trim()) return '';
+
+  // 1. Gỡ thẻ HTML thô lọt từ OCR/AI (<u>, <br>, <b>, <i>)
+  s = s
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/?u>/gi, '**')
+    .replace(/<\/?(?:b|strong)>/gi, '**')
+    .replace(/<\/?(?:i|em)>/gi, '*')
+    .replace(/<\/?p>/gi, '\n');
+
+  // 2. Gỡ khung ```text / ``` bị render lỗi -> giữ nguyên nội dung phím bên trong
+  s = s.replace(/```[a-zA-Z0-9_-]*\s*\n([\s\S]*?)```/g, (_m, inner) => {
+    const cleaned = String(inner || '').trim();
+    if (!cleaned) return '';
+    return cleaned
+      .split('\n')
+      .map((ln) => ln.trim())
+      .filter(Boolean)
+      .map((ln) => (ln.includes('[') && ln.includes(']') ? `\`${ln}\`` : ln))
+      .join('\n');
+  });
+  s = s.replace(/```+/g, '');
+
+  // 3. Lọc từng dòng rác đầu trang OneNote (Logo trường, Datum: ___, ngày giờ xuất OneNote, tên file .pdf thô)
+  const junkLineRe = [
+    /^\s*\[?\s*Logo\s*:[^\]]*\]?\s*$/i,
+    /^\s*(?:Staatliche\s+)?Berufsschule\s+[A-ZÄÖÜ][a-zäöüß]+\s*$/i,
+    /^\s*Trường\s+nghề\s+(?:nhà\s+nước\s+)?[A-ZÄÖÜ][a-zäöüß]+\s*$/i,
+    /^\s*(?:Datum|Ngày)\s*:\s*[_\.\-\s]*$/i,
+    /^\s*(?:Montag|Dienstag|Mittwoch|Donnerstag|Freitag|Samstag|Sonntag),\s*\d{1,2}\.\s*[A-ZÄÖÜa-zäöüß]+\s+\d{4}\s+\d{1,2}:\d{2}\s*$/i,
+    /^\s*Thứ\s+(?:Hai|Ba|Tư|Năm|Sáu|Bảy|Chủ\s+Nhật),\s*\d{1,2}\s+tháng\s+\d{1,2}\s+năm\s+\d{4}\s+\d{1,2}:\d{2}\s*$/i,
+    /^\s*\d+(?:\.\d+)?\s+[A-Z]_[A-Za-zÄÖÜäöüß0-9_]+(?:\.pdf)?\s*$/i,
+  ];
+
+  let lines = s.split('\n').filter((line) => !junkLineRe.some((re) => re.test(line)));
+
+  // 4. Nếu AI lỡ nhồi khối "Übersetzung (Vietnamese):" vào trong content_de -> cắt bỏ phần bị lặp tiếng Việt
+  if (isGerman) {
+    const vnLeakIdx = lines.findIndex((ln) =>
+      /^\s*(?:#{1,4}\s*)?(?:\*\*)?(?:Übersetzung\s*\(Vietnamese\)|Bản\s+dịch\s+tiếng\s+Việt|Giải\s+đáp\s+chi\s+tiết\s*\(|Công\s+thức\s*:)/i.test(ln)
+    );
+    if (vnLeakIdx > 2) {
+      lines = lines.slice(0, vnLeakIdx);
+    }
+  }
+
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function sanitizeLessonObject(les) {
+  if (!les || typeof les !== 'object') return les;
+  if (Array.isArray(les.sections)) {
+    les.sections = les.sections
+      .map((sec) => {
+        if (!sec || typeof sec !== 'object') return sec;
+        return {
+          ...sec,
+          heading_de: sanitizeSectionMarkdown(sec.heading_de || '', { isGerman: true }).replace(/^\*\*|\*\*$/g, '').trim(),
+          heading_vn: sanitizeSectionMarkdown(sec.heading_vn || '', { isGerman: false }).replace(/^\*\*|\*\*$/g, '').trim(),
+          content_de: sanitizeSectionMarkdown(sec.content_de || '', { isGerman: true }),
+          content_vn: sanitizeSectionMarkdown(sec.content_vn || '', { isGerman: false }),
+        };
+      })
+      .filter((sec) => sec && (sec.content_de || sec.content_vn));
+  }
+  return les;
+}
+
+// BỘ QUY TẮC VÀNG CHỐNG DỊCH SAI LUẬT/THUẾ ĐỨC & CHỐNG BỊA SỐ (DÙNG CHUNG CHO SOẠN BÀI, KIỂM ĐỊNH & VÁ BÀI)
+const IHK_GERMAN_LAW_ACCURACY_RULES = `VERBINDLICHE IHK-FACH-, STEUER-, RECHTS- & ÜBERSETZUNGSREGELN (NULL FEHLER!):
+1. **NULL HALLUZINATION — KEINE ERFUNDENEN ZAHLEN ODER PARAGRAPHEN:**
+   - Erfinde NIEMALS Beträge, Freigrenzen (z. B. NIEMALS "5.000 € Jahreshonorar"!), fiktive Beispiel-Honorare oder falsche Paragraphen (z. B. Wohnsitz = § 8 AO, gewöhnlicher Aufenthalt = § 9 AO — NIEMALS "§ 8 EStG"!).
+   - Arbeite AUSSCHLIESSLICH mit den echten Zahlen/Fakten aus dem Originaldokument und geltendem deutschem Recht (BGB, HGB, EStG, UStG, KSVG, UrhG, VStättV).
+   - Wenn das Lehrer-Arbeitsblatt offensichtlich einen Tippfehler in der Absatznummer hat (z. B. "(4)" statt "(5)" oder "(5)" statt "(2)" bei § 50a EStG), übernimm den Inhalt fachlich korrekt und füge in Klammern einen kurzen Hinweis ein (z. B. "[Lưu ý: phiếu gốc in nhầm số khoản — đúng theo luật là § 50a Abs. ... EStG]").
+   - Wenn das Arbeitsblatt gezielte Lücken hat (z. B. "(_________) Der Steuerabzug beträgt 15 Prozent" oder leere Felder "Antwort:" / "MERKE:"), FÜLLE diese Lücken fachlich korrekt aus (z. B. **Brutto-/Pauschalbesteuerung** bei § 50a Abs. 2, **Nettobesteuerung** bei § 50a Abs. 3)!
+2. **KRITISCHE DEUTSCHE STEUER-/RECHTSBEGRIFFE & ÜBERSETZUNGSFALLEN (IMMER KORREKT!):**
+   - **Werbungskosten** (§ 9 EStG) = *chi phí nghề nghiệp / chi phí phát sinh trực tiếp để tạo ra thu nhập* — **NIEMALS** "chi phí quảng cáo" (das wäre Werbekosten)!
+   - **artistische Darbietungen** = *biểu diễn xiếc / tạp kỹ / nhào lộn* — **NIEMALS** "hài kịch"!
+   - **Rollen bei § 50a EStG (Ausländersteuer) — NIEMALS VERTAUSCHEN:**
+     * Ausländischer Künstler / Band = **Leistungserbringer** = **Gläubiger der Vergütung** = **Steuerschuldner** (người chịu thuế).
+     * Deutscher Veranstalter / Eventagentur = **Leistungsempfänger** = **Schuldner der Vergütung** = **Auftraggeber** (NIEMALS "Arbeitgeber" bei selbstständigen Künstlern!) = verpflichtet zu Steuerabzug, Anmeldung & Abführung ans **Bundeszentralamt für Steuern (BZSt)** bis zum 10. des Folgemonats nach Quartalsende und **haftet** (§ 50a Abs. 5 S. 4 EStG).
+   - **"Der Steuerschuldner kann in Anspruch genommen werden..."** = *Chính người chịu thuế (nghệ sĩ) vẫn có thể bị cơ quan thuế (BZSt/Finanzamt) truy thu trực tiếp nếu bên trả thù lao không khấu trừ đúng quy định* — **NIEMALS** "người nhận thù lao yêu cầu bồi thường"!
+   - **Freigrenze vs. Freibetrag (KRITISCH!):**
+     * **250,00 € je Darbietung** (§ 50a Abs. 2 S. 3 EStG) ist eine **Freigrenze** (NIEMALS "Steuerfreibetrag" nennen!): Bis 250,00 € = 0 € Steuer; ab 250,01 € wird **100 % des gesamten Honorars** besteuert — die 250 € werden NIEMALS abgezogen!
+   - **Ausländersteuer-Satz (§ 50a Abs. 2 EStG) & Solidaritätszuschlag (5,5 %):**
+     * Bei **Bruttohonorarvereinbarung** (Honorar = 100 %): Reiner ESt-Abzug = **15 %**; inkl. **5,5 % Solidaritätszuschlag** auf die ESt ergibt sich der IHK-Gesamtabzug von **15,825 %** ($15\% \times 1{,}055$). Zeige bei Rechenaufgaben zu § 50a Abs. 2 EStG IMMER klar **beide Werte**: ESt 15 % UND Gesamtsteuer inkl. 5,5 % SolZ (15,825 %), damit der Schüler für beide Bewertungsschemata (Schule/IHK) vorbereitet ist!
+     * Bei **Nettohonorarvereinbarung** (Veranstalter übernimmt die Steuer zusätzlich): Hochrechnung ($\div 0{,}85$ bzw. $\div 0{,}84175$ inkl. SolZ -> 18,80 % vom Nettohonorar).
+   - **Reisekosten (§ 50a Abs. 2 S. 2 EStG):**
+     * Vom Veranstalter übernommene oder erstattete Fahrt- und Übernachtungskosten gehören NICHT zu den steuerpflichtigen Einnahmen, **sofern sie die tatsächlichen Kosten nicht übersteigen UND durch Belege/Nachweise belegt sind**! NIEMALS behaupten, dass Kosten "ohne Nachweis steuerfrei" seien!
+3. **SAUBERE TRENNUNG, NULL MÜLL & KEIN FAKE-CASIO:**
+   - **KEIN OneNote-Kopf-Müll:** Ignoriere komplett Schullogos ("[Logo: ...]"), "Staatliche Berufsschule...", leere "Datum: ___"-Zeilen, Export-Zeitstempel ("Mittwoch, 13. November...") und rohe Dateinamen ("3.3 S_ASt_...").
+   - **KEINE HTML-Tags** (NIEMALS \`<u>\`, \`<br>\`) und **KEINE dreifachen Backticks** (\`\`\`\`) im Text!
+   - **STRIKTE SPRACHTRENNUNG:**
+     * \`content_de\`: **100 % NUR DEUTSCH** — NIEMALS vietnamesische Übersetzungsblöcke ("Übersetzung (Vietnamese):") in \`content_de\`!
+     * \`content_vn\`: **100 % VIETNAMESISCH** (nur wichtige deutsche IHK-Fachbegriffe fett markieren) — NIEMALS ganze deutsche Absätze oder deutsche "Lời giáo viên"-Texte in \`content_vn\`!
+   - **KEINE DOPPELUNGEN:** Gib die Original-Situation nur EINMAL sauber wieder — wiederhole sie nicht in mehreren Abschnitten.
+   - **CASIO fx-580VN X NUR BEI ECHTEN RECHENAUFGABEN:** Zeige Casio-Tastenfolgen NUR bei echten Berechnungen (Prozent, Brutto/Netto, Steuern, KSK, Break-even, Kalkulation, Bilanzkennzahlen) als Inline-Backticks wie \`[ 20000 ] [ × ] [ 0.15825 ] [ = ]\`. Bei reinen Rechts-/Theoriefragen oder trivialem "0 €" KEIN Casio-Block (und NIEMALS die Bruchtaste \`[ ■/□ ]\` für eine Subtraktion missbrauchen!).
+   - **SAUBERES LaTeX:** Vietnamesische Wörter in LaTeX IMMER in \`\\text{...}\` setzen (z. B. \`$$\\text{Thuế} = \\text{Thù lao gộp} \\times 15{,}825\\%$$\`), damit Wörter nicht zusammenkleben.
+4. **ANTI-TEXTWAND & ANTI-ABBRUCH (KEINE GESETZES-BLEIWÜSTEN, KEINE KURZEN STUMMEL-LEKTIONEN!):**
+   - **GESETZESTEXTE SINNVOLL VERDICHTEN (SEHR WICHTIG!):**
+     * Kopiere oder erfinde NIEMALS seitenlange irrelevante Gesetzestext-Passagen aus dem Gedächtnis oder aus rohen Gesetzes-Ausdrucken (z. B. NIEMALS "Wirtschaftszone", "Festlandsockel", "Meeresboden", "künstliche Inseln", Diplomaten-Sonderregeln in § 1 Abs. 2/3 EStG oder seitenlange Behörden-Verfahrensabsätze, die für Veranstaltungskaufleute völlig irrelevant sind!).
+     * Wenn die Vorlage einen langen, ungekürzten Gesetzestext enthält, **destilliere** ihn auf die **100 % IHK-prüfungsrelevanten Kernregeln** (Definition, Voraussetzungen, Ausnahmen, Prozentsätze, Fristen, genaue §-Angaben) in klaren Stichpunkten oder einer kompakten Tabelle!
+     * **Richtwert pro Abschnitt:** Jeder Abschnitt bleibt klar lesbar (ca. 120–420 Wörter pro Sprache, NIEMALS eine 2.000-Wörter-Textwand in einem Abschnitt!).
+   - **KEINE STUMMEL-LEKTIONEN:** Umgekehrt darfst du NIEMALS echte Lerninhalte, Praxisbeispiele, Situationen oder Aufgaben überspringen oder auf 1–2 dürre Sätze eindampfen. Jede Lektion muss alle echten Themenpunkte & Aufgaben des Dokuments vollständig, ausgewogen und prüfungsreif (3 bis 8 saubere Abschnitte) abdecken!`;
+
+// =============================================================================
 // GROQ ENGINE (Bỏ qua gọi list-models lúc khởi động để giảm độ trễ xuống tối thiểu)
 // =============================================================================
 async function discoverGroqModels(groqKey, forceRefresh = false) {
@@ -165,7 +275,12 @@ async function requestGroqModel(
           { role: 'user', content: partsToOpenAIContent(parts) },
         ];
 
-  const attempt = async (useJsonFormat) => {
+  // Reasoning models trên Groq (gpt-oss-120b, qwen3...) dùng chung quỹ max_tokens cho cả bước suy luận lẫn JSON -> cộng dư 4500 token để không bị cắt ngang bài!
+  const isGroqReasoningModel = /gpt-oss|qwen3|deepseek-r1|kimi/i.test(model);
+  const initialMaxTokens =
+    isGroqReasoningModel && maxTokens >= 3500 ? Math.min(16000, maxTokens + 4500) : maxTokens;
+
+  const attempt = async (useJsonFormat, tokenCap = initialMaxTokens) => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -179,7 +294,7 @@ async function requestGroqModel(
           model,
           messages,
           temperature,
-          max_tokens: maxTokens,
+          max_tokens: tokenCap,
           ...(useJsonFormat ? { response_format: { type: 'json_object' } } : {}),
         }),
         signal: controller.signal,
@@ -193,13 +308,22 @@ async function requestGroqModel(
     }
   };
 
-  let { res, data, netErr } = await attempt(expectJson);
+  let { res, data, netErr } = await attempt(expectJson, initialMaxTokens);
   if (netErr) {
     return { ok: false, error: `[Groq/${model}] Lỗi mạng/timeout: ${netErr.message}` };
   }
 
+  if (!res.ok && res.status === 400 && initialMaxTokens > maxTokens && /max_tokens|max_completion_tokens|context|exceeds/i.test(data?.error?.message || '')) {
+    const retryTok = await attempt(expectJson, maxTokens);
+    if (retryTok.netErr) {
+      return { ok: false, error: `[Groq/${model}] Lỗi mạng/timeout: ${retryTok.netErr.message}` };
+    }
+    res = retryTok.res;
+    data = retryTok.data;
+  }
+
   if (!res.ok && res.status === 400 && expectJson && /json|response_format/i.test(data?.error?.message || '')) {
-    const retry = await attempt(false);
+    const retry = await attempt(false, maxTokens);
     if (retry.netErr) {
       return { ok: false, error: `[Groq/${model}] Lỗi mạng/timeout: ${retry.netErr.message}` };
     }
@@ -440,6 +564,7 @@ async function requestGeminiModel(apiKey, model, parts, expectJson, timeoutMs = 
     ...basePayload,
     generationConfig: {
       temperature: temperature !== null && temperature !== undefined ? temperature : 0.25,
+      maxOutputTokens: 16384,
       ...(expectJson && !isGemma ? { responseMimeType: 'application/json' } : {}),
     },
   };
@@ -514,7 +639,7 @@ function isMathOrAccountingContent(text = '', subjectHint = '') {
     return true;
   }
   const strongAccountingRe =
-    /\b(bilanz|guv|t-konto|t-konten|buchungssatz|buchungssätze|soll\s+an\s+haben|deckungsgrad|anlagendeckung|liquidität|cash\s*ratio|quick\s*ratio|rentabilität|deckungsbeitrag|break-even|gewinnrücklage|abschreibung|afa|umsatzsteuer|vorsteuer|dreisatz|zinsrechnung|tilgung|bemessungsgrundlage|verwerterabgabe|bundeszuschuss|handelskalkulation|zuschlagskalkulation|preiselastizität)\b/i;
+    /\b(bilanz|guv|t-konto|t-konten|buchungssatz|buchungssätze|soll\s+an\s+haben|deckungsgrad|anlagendeckung|liquidität|cash\s*ratio|quick\s*ratio|rentabilität|deckungsbeitrag|break-even|gewinnrücklage|abschreibung|afa|umsatzsteuer|vorsteuer|ausländersteuer|§\s*50a|steuerabzug|solidaritätszuschlag|pauschalbesteuerung|bruttohonorar|nettohonorar|freigrenze|dreisatz|zinsrechnung|tilgung|bemessungsgrundlage|verwerterabgabe|bundeszuschuss|handelskalkulation|zuschlagskalkulation|preiselastizität|terminplanung|netzplan)\b/i;
   if (strongAccountingRe.test(body)) {
     return true;
   }
@@ -1058,8 +1183,9 @@ STRENGE REGELN:
 2. ZAHLEN, DATEN, ZEITSTRAHLEN & RECHNUNGSWESEN:
    - Übernimm JEDE Zahl, JEDES Datum (z. B. 01.04.–31.03., 31. März, 300.000,00 €, 4,1%, 950,00 €/mtl.) und JEDEN Paragraphen (§ 25 KSVG, § 28p SGB IV...) EXAKT ohne Rundung oder Veränderung!
    - Bei Zeitstrahlen/Diagrammen/T-Konten/Bilanz/GuV: beschreibe alle Zeiträume, Pfeile, Soll/Haben-Einträge und Summen präzise.
-3. Wenn die Seite wirklich KOMPLETT leer ist (nur leeres Karopapier ohne Aufgabe/Text), antworte exakt mit: [[EMPTY_PAGE]]
-4. Antworte NUR mit dem sauber strukturierten deutschen Originaltext (kein JSON, keine Einleitung).${
+3. WEGLASSEN (MÜLL-FILTER): Ignoriere rein dekorative Kopfzeilen wie Schullogos ("Staatliche Berufsschule..."), leere "Datum: ___"-Linien, OneNote-Export-Zeitstempel ("Mittwoch, 13. November 2024 16:37") und Dateinamen-Kopfzeilen. Nutze KEINE HTML-Tags wie <u> oder <br>.
+4. Wenn die Seite wirklich KOMPLETT leer ist (nur leeres Karopapier ohne Aufgabe/Text), antworte exakt mit: [[EMPTY_PAGE]]
+5. Antworte NUR mit dem sauber strukturierten deutschen Originaltext (kein JSON, keine Einleitung).${
         existingText?.trim()
           ? `\n\nBereits maschinell erkannter Teiltext (bitte VOLLSTÄNDIG erhalten und um alle fehlenden Bild-, Tabellen-, Zeitstrahl-, Formular- & Handschrift-Teile ergänzen):\n${existingText.trim().slice(0, 2600)}`
           : ''
@@ -1125,9 +1251,11 @@ DEINE AUFGABE — SORTIERE JEDE SEITE (1 bis ${pages.length}) PRÄZISE:
    - AUSSCHLIESSLICH Seiten, die explizit als "TRANG TRẮNG HOÀN TOÀN" markiert sind!
    - WICHTIG: Seiten mit dem Hinweis "TRANG CÓ NỘI DUNG / HÌNH ẢNH — OCR TẠM LỖI" enthalten ECHTEN Lernstoff und MÜSSEN IMMER in "groups" (am besten zusammen mit den Nachbarseiten derselben Lektion) behalten werden!
    - Reine Organisations-/Terminnotizen (Pausen, "Hausaufgabe bis Montag", Sitzordnung ohne Fachstoff).
-3. SMARTE GRUPPIERUNG (DAMIT DIE LEHRKRAFT-ERKLÄRUNG AUSFÜHRLICH BLEIBT):
-   - Packe maximal 1–2 sehr dichte Seiten (oder bis zu 3 lockere Seiten) in EIN Paket!
-   - Wenn eine Seite extrem viel Theorie + eine Situation enthält (z. B. Seite 1 mit Theorie + Situation + Organisation/Meldefristen) und Seite 2 eine eigene Rechen-Situation mit Aufgabe 1–7 hat -> mache daraus am besten 2 getrennte Pakete, damit JEDES Paket zu 100% vollständig gelehrt, übersetzt, analysiert und gelöst wird (nichts wird gekürzt!).
+3. OBERSTE GRUPPIERUNGSREGEL — ZUSAMMENGEHÖRIGE SEITEN NIEMALS AUSEINANDERREISSEN!
+   - **PFLICHT-ZUSAMMENFASSUNG (1 PAKET):** Wenn mehrere Seiten (z. B. Seite 1–6) **DIESELBE Situation / Fallbeschreibung**, **DENSELBEN Gesetzestext** (z. B. § 50a EStG) oder die klassische Arbeitsblatt-Folge *Theorie/Situation (Seite 1) → Arbeitsaufträge/Aufgaben (Seite 2) → Vertiefung/Annahme/Reisekosten/Lösung (Seite 3–5)* bilden -> **PACK SIE IMMER GEMEINSAM IN EIN EINZIGES PAKET (bis zu 8 Seiten pro Paket)!**
+   - **WARUM:** Wenn du Seite 2 (Aufgaben) von Seite 1 (Situation mit Zahlen & Gesetzestext) trennst, fehlen beim Lösen die Zahlen (z. B. 20.000 €) und der Gesetzestext — die Lösung wird dann falsch!
+   - **WANN TRENNEN:** Erstelle NUR DANN mehr als 1 Paket, wenn das PDF wirklich ein dickes Sammel-PDF aus völlig unterschiedlichen, eigenständigen Themenkapiteln ist (z. B. Kapitel 1 = KSK auf S. 1–3, Kapitel 2 = GEMA auf S. 4–6, Kapitel 3 = VStättV auf S. 7–9).
+   - **FAUSTREGEL:** Hat das PDF insgesamt nur 1 bis 6 inhaltsvolle Seiten zu demselben Oberthema -> IMMER genau **1 gemeinsames Paket** bilden!
 
 FACHZUORDNUNG (SEHR WICHTIG):
 ${
@@ -1213,18 +1341,21 @@ STRUKTUR DER ABSCHNITTE ("sections") — FLEXIBEL NACH DOKUMENTTYP (3 bis 9 Absc
   * Erstelle **4 bis 9 sauber gegliederte Abschnitte** (fasse höchstens 2 eng verwandte kurze Punkte pro Abschnitt zusammen und gib JEDEM Originalpunkt eine eigene \`###\`-Zwischenüberschrift!).
   * **In "content_de":** Übernimm **100% ALLER Fachbegriffe, Definitionen, Unterscheidungen (z. B. Fachmesse vs. Publikumsmesse), ALLER Stichpunkte, Paragraphen (§), Fristen und Zahlen** aus dem Originalmaterial! Du darfst sie übersichtlicher strukturieren (Aufzählungen, Markdown-Tabellen), aber NIEMALS Stichpunkte oder Punkte streichen!
   * **In "content_vn":**
-    1) **Dịch đầy đủ 100%** từng mục và từng gạch đầu dòng từ phần tiếng Đức sang tiếng Việt (không bỏ sót bất kỳ ý nào).
-    2) **Lời giáo viên (Hiểu bản chất & Mẹo thi IHK):** Cuối mỗi mục giải thích bình dân dễ hiểu và chỉ rõ từ khóa tiếng Đức ăn điểm.
+    1) **Dịch chính xác, tự nhiên 100%** từng mục và từng gạch đầu dòng từ phần tiếng Đức sang tiếng Việt (tuyệt đối không dịch word-by-word gây tối nghĩa, không dính bẫy từ giả tiếng Đức!).
+    2) **Lời giáo viên (Hiểu bản chất & Mẹo thi IHK):** Cuối mỗi mục viết 2–3 câu thật sâu sắc bằng tiếng Việt giải thích TẠI SAO luật/công thức lại như vậy, chỉ rõ bẫy IHK hay gài và in đậm từ khóa tiếng Đức bắt buộc phải viết khi đi thi (cấm viết câu sáo rỗng kiểu "rất quan trọng trong thực tiễn"!).
 
-- **FALL B — DOKUMENT MIT PRAXIS-SITUATION / FALLBEISPIEL / RECHENAUFGABEN (Aufgabe 1..N):**
-  * **Zuerst alle Theorie-Abschnitte** (100% vollständig, nichts kürzen!).
-  * **Dann ein EIGENER Abschnitt "Original-Situation & Aufgabenstellung / Nguyên văn Đề bài & Phân tích đề":**
-    - Gib die VOLLSTÄNDIGE Original-Situation, ALLE Zahlen/Daten/Tabellen und JEDE Aufgabenfrage (Aufgabe 1..N, Fall A/B) komplett in "content_de" wieder.
-    - Übersetze 100% davon in "content_vn" und analysiere die Aufgabe (dữ kiện cần dùng, thông tin bẫy/nhiễu, quy tắc ngầm).
-  * **Danach 1–2 Lösungs-Abschnitte "Schritt-für-Schritt-Lösung zu jeder Aufgabe":**
-    - Bearbeite **JEDE EINZELNE Aufgabe** der Reihe nach (NIEMALS nur 1 Beispiel lösen!).
-    - Zeige klar: Yêu cầu → Công thức (LaTeX \`$$...$$\` / \`$...$\`) → Thay số & Kết quả chuẩn Đức (VD: \`12.000,00 €\`) → Giải thích TẠI SAO → **Bấm máy Casio fx-580VN X** trong backtick (\`[ ■/□ ]\`, \`[ ▼ ]\`, \`[ Ans ]\`, \`[ S⇔D ]\`, \`SOLVE\`).
-    - **RECHENPRÜFUNG (PFLICHT):** Rechne JEDE Formel zweimal nach! Die Ergebnisse im deutschen Teil ("content_de") und im vietnamesischen Teil ("content_vn") MÜSSEN auf den Cent genau übereinstimmen — niemals zwei widersprüchliche Ergebnisse!
+- **FALL B — DOKUMENT MIT PRAXIS-SITUATION / FALLBEISPIEL / ARBEITSAUFTRÄGEN / RECHENAUFGABEN (Aufgabe 1..N):**
+  * **Zuerst Theorie- & Gesetzestext-Abschnitte** (100% vollständig, alle Lücken im Arbeitsblatt klar ausfüllen, NICHT die Situation doppelt in einen Theorieabschnitt kopieren!).
+  * **Dann GENAU EIN Abschnitt "Original-Situation & Aufgabenstellung / Nguyên văn Tình huống & Đề bài":**
+    - Gib die VOLLSTÄNDIGE Original-Situation (alle Zahlen, Daten, Tabellen) und JEDE Aufgabenfrage (Aufgabe 1..N, Zusatzfrage/Annahme) genau EINMAL komplett in "content_de" wieder.
+    - Übersetze 100% davon in "content_vn" und analysiere die Aufgabe (dữ kiện cốt lõi, bẫy luật/thuế cần tránh, điều khoản áp dụng).
+  * **Danach 1–3 Lösungs-Abschnitte "Schritt-für-Schritt-Lösung zu jeder Aufgabe":**
+    - Bearbeite **JEDE EINZELNE Aufgabe** und jede Zusatzfrage (z. B. Reisekosten, MERKE) lückenlos der Reihe nach mit den ECHTEN Zahlen aus der Situation!
+    - Bei **Rechts-/Theorieaufgaben:** Strukturiere klar im IHK-Gutachtenstil (Obersatz / Yêu cầu → Rechtsgrundlage / Điều luật chính xác → Subsumtion / Áp dụng vào tình huống → Ergebnis / Kết luận). KEIN Casio-Block bei reinen Rechtsfragen!
+    - Bei **echten Rechenaufgaben:** Zeige klar: Yêu cầu → Công thức (LaTeX \`$$...$$\` / \`$...$\`) → Thay số & Kết quả chuẩn Đức (VD: \`3.165,00 €\`) → Giải thích TẠI SAO → **Bấm máy Casio fx-580VN X** trong inline-backtick (VD: \`[ 20000 ] [ × ] [ 0.15825 ] [ = ]\` — KHÔNG dùng 3 dấu nháy code-fence).
+    - **RECHENPRÜFUNG (PFLICHT):** Rechne JEDE Formel zweimal nach! Die Ergebnisse im deutschen Teil ("content_de") und im vietnamesischen Teil ("content_vn") MÜSSEN auf den Cent genau übereinstimmen!
+
+${IHK_GERMAN_LAW_ACCURACY_RULES}
 
 RECHNUNGSWESEN, TABELLEN & DIAGRAMME ("diagram_json") — **STRENGES ENGLISCH-VERBOT!**:
 - Buchungssätze als Markdown-Tabelle im Grundbuch-Format (\`| Nr. | Soll-Konto | Betrag (€) | an | Haben-Konto | Betrag (€) | Begründung |\`).
@@ -1331,6 +1462,9 @@ ${rawText.trim() ? `VOLLSTÄNDIGES ORIGINALMATERIAL AUS DEM DOKUMENT (JEDEN EINZ
           .replace(/\s+/g, ' ')
           .trim();
       }
+      if (Array.isArray(result?.lessons)) {
+        result.lessons = result.lessons.map((l) => sanitizeLessonObject(l));
+      }
       return res.status(200).json({ data: result });
     }
 
@@ -1339,35 +1473,72 @@ ${rawText.trim() ? `VOLLSTÄNDIGES ORIGINALMATERIAL AUS DEM DOKUMENT (JEDEN EINZ
     // =========================================================================
     if (action === 'audit_lesson_completeness') {
       const { lessonTitle = '', sourceText = '', currentSectionsText = '' } = payload || {};
-      if (!sourceText.trim() || !currentSectionsText.trim()) {
+      if (!currentSectionsText.trim()) {
         return res.status(200).json({
-          data: { is_complete: true, coverage_percent: 100, missing_items: [], has_english_leak: false, summary_vn: 'Không có văn bản gốc để đối chiếu.' },
+          data: {
+            is_complete: true,
+            coverage_percent: 100,
+            missing_items: [],
+            has_english_leak: false,
+            has_factual_or_translation_errors: false,
+            has_junk_or_duplication: false,
+            needs_full_rewrite: false,
+            critical_errors: [],
+            summary_vn: 'Chưa có nội dung để đối chiếu.',
+          },
         });
       }
 
-      const prompt = `Du bist ein extrem strenger Qualitätsprüfer für IHK-Lernmaterialien ("Veranstaltungskaufmann").
-Vergleiche das ORIGINALMATERIAL (links) Punkt für Punkt mit der ERSTELLTEN LEKTION (rechts) für "${lessonTitle}".
+      const hasSource = Boolean(sourceText && sourceText.trim().length >= 30);
+      const prompt = `Du bist ein extrem strenger **IHK-Fachprüfer & Deutsch-Vietnamesisch-Fachlektor** für "Veranstaltungskaufmann".
+Prüfe die ERSTELLTE LEKTION ("${lessonTitle}") gnadenlos auf **ALLE 5 QUALITÄTSKRITERIEN**:
 
-PRÜFAUFTRAG:
-1. Finde JEDEN nummerierten Punkt, JEDE Überschrift, JEDE wichtige Fachunterscheidung (z. B. Fachmesse vs. Publikumsmesse, Location, Programm, Besonderheiten), JEDE fehlende Stichpunkt-Gruppe oder JEDE ungelöste Aufgabe aus dem ORIGINALMATERIAL, die in der ERSTELLTEN LEKTION fehlt oder unzulässig stark gekürzt wurde!
-2. Prüfe auch streng, ob in Überschriften oder im "[Diagramm JSON]" unerlaubte englische Begriffe vorkommen (z. B. "Planning", "Preparation", "Execution", "Follow-up", "Phases of", "Dismantling", "Overview"). Wenn ja, setze "has_english_leak": true und "is_complete": false!
-3. Sei streng bei echten Lücken, aber fair bei Umformulierungen: Wenn alle Punkte & Fakten sauber enthalten (nur anders gegliedert/tabelliert) und auf Deutsch sind, setze "is_complete": true! Wenn aber auch nur 1 Themenpunkt, >= 2 wichtige Stichpunkte oder 1 Aufgabe fehlen, setze "is_complete": false!
+1. **VOLLSTÄNDIGKEIT vs. ORIGINALMATERIAL**${hasSource ? '' : ' (Kein Originalmaterial angehängt — überspringe diesen Punkt und prüfe Punkte 2–5 streng!)'}:
+   - Fehlt irgendein nummerierter Punkt, eine Tabelle, eine Aufgabe, eine Zusatzfrage oder eine nicht ausgefüllte Lücke ("(_____)", "Antwort:", "MERKE:") aus dem Originalmaterial?
+2. **FACH-, RECHTS-, STEUER- & RECHENKORREKTHEIT (KRITISCH!):**
+   - Prüfe JEDE Zahl, JEDEN Paragraphen (§) und JEDE Formel!
+   - Sofort als KRITISCHER FEHLER melden ("has_factual_or_translation_errors": true, "needs_full_rewrite": true):
+     * Erfundene Zahlen/Freigrenzen (z. B. "5.000 € Jahreshonorar" bei § 50a EStG) oder falsche Paragraphen (z. B. "§ 8 EStG" für Wohnsitz).
+     * Verwechslung von **Freigrenze** (z. B. 250 € in § 50a EStG — NIE abziehen!) und **Freibetrag** (z. B. fälschlich "Steuerfreibetrag" genannt oder 250 € / 5.000 € vom Honorar abgezogen!).
+     * Vertauschung von **Leistungserbringer** (Künstler/Gläubiger/Steuerschuldner) und **Leistungsempfänger** (Veranstalter/Schuldner der Vergütung/Haftung) oder falsche Bezeichnung "Arbeitgeber" für Eventagentur bei freiberuflichen Künstlern.
+     * Falsche Aussagen zu Belegen/Nachweisen (z. B. "ohne Nachweis steuerfrei" bei Reisekosten!).
+     * Rechenfehler, Widerspruch zwischen DE und VN, fehlender Hinweis auf **5,5 % Solidaritätszuschlag (15,825 %)** bei § 50a Abs. 2 EStG, oder unsinnige/mathematisch falsche Casio-Tastenfolgen (z. B. Bruchtaste \`[ ■/□ ]\` für eine Subtraktion).
+3. **ÜBERSETZUNGSQUALITÄT (DE -> VN) & SPRACHTRENNUNG:**
+   - Sofort als KRITISCHER FEHLER melden ("has_factual_or_translation_errors": true, "needs_full_rewrite": true):
+     * Falsche Freunde: \`Werbungskosten\` als "chi phí quảng cáo", \`artistische\` als "hài kịch", \`in Anspruch genommen werden\` als "yêu cầu bồi thường", oder sinnentstellende Übersetzungen ("chi phí thực tế vượt quá chi phí thực tế").
+     * Sprachleck: Vietnamesische Übersetzungsblöcke ("Übersetzung (Vietnamese)") im deutschen Teil (\`[DE]\`) oder ganze deutsche Absätze / deutsche Lehrer-Tipps im vietnamesischen Teil (\`[VN]\`).
+4. **SAUBERKEIT & KEINE DOPPELUNGEN:**
+   - Melde ("has_junk_or_duplication": true) bei: HTML-Tags (\`<u>\`, \`<br>\`), dreifachen Backticks (\`\`\`\`), OneNote-Kopf-Müll (\`[Logo: ...]\`, \`Datum: ___\`, Export-Zeitstempel), oder wenn derselbe Inhalt/die ganze Lektion doppelt in einem "Ergänzung:"-Abschnitt wiederholt wird!
+5. **ENGLISCH-VERBOT:**
+   - Melde ("has_english_leak": true) bei englischen Begriffen in Überschriften oder im \`[Diagramm JSON]\`.
+6. **ANTI-TEXTWAND (ZU VIELE WÖRTER) & ANTI-STUMMEL (ZU KURZ / ABGESCHNITTEN):**
+   - Melde ("has_verbose_law_bloat": true, "needs_full_rewrite": true), wenn die Lektion seitenweise irrelevanten Rohtext von Gesetzen abkippt (z. B. "Wirtschaftszone", "Festlandsockel", "Meeresboden", "künstliche Inseln", § 1 Abs. 2/3 EStG für Diplomaten/Grenzgänger) oder einen Abschnitt zu einer unlesbaren Bleiwüste (>2.500 Zeichen unstrukturierter Gesetzestext) aufbläht statt prüfungsrelevant für Veranstaltungskaufleute zu strukturieren!
+   - Melde ("is_too_short_or_stubby": true, "needs_full_rewrite": true), wenn die Lektion verdächtig kurz/abgeschnitten ist (z. B. nur 1–2 dürre Abschnitte, obwohl das Original mehrere Themenpunkte/Aufgaben enthält).
 
-ORIGINALMATERIAL:
-${sourceText.slice(0, 9500)}
+ENTSCHEIDUNGSREGEL:
+- Setze **"is_complete": true** NUR DANN, wenn ALLE 6 Punkte sauber bestanden sind (0 fehlende Punkte, 0 Fach-/Rechen-/Übersetzungsfehler, 0 Müll/Doppelung, 0 Englisch-Leck, keine Gesetzestext-Bleiwüste, nicht zu kurz)!
+- Setze **"needs_full_rewrite": true**, wenn \`has_factual_or_translation_errors\` ODER \`has_junk_or_duplication\` ODER \`has_english_leak\` ODER \`has_verbose_law_bloat\` ODER \`is_too_short_or_stubby\` zutrifft ODER >= 2 Punkte fehlen.
 
-ERSTELLTE LEKTION:
-${currentSectionsText.slice(0, 9500)}
+${hasSource ? `ORIGINALMATERIAL:\n${sourceText.slice(0, 8500)}\n\n` : ''}ERSTELLTE LEKTION (DE + VN):
+${currentSectionsText.slice(0, 10500)}
 
 ANTWORTE NUR ALS VALIDES JSON:
 {
   "is_complete": true,
   "coverage_percent": 98,
   "has_english_leak": false,
+  "has_factual_or_translation_errors": false,
+  "has_junk_or_duplication": false,
+  "has_verbose_law_bloat": false,
+  "is_too_short_or_stubby": false,
+  "needs_full_rewrite": false,
+  "critical_errors": [
+    "Mô tả ngắn gọn, chính xác từng lỗi luật/toán/dịch/rác phát hiện được bằng tiếng Việt"
+  ],
   "missing_items": [
     {
-      "heading_de": "Name des fehlenden Punkts aus dem Original (z. B. 3) Zielgruppe(n))",
-      "missing_details_vn": "Mô tả chính xác ý/gạch đầu dòng nào đang bị thiếu"
+      "heading_de": "Name des fehlenden Punkts aus dem Original",
+      "missing_details_vn": "Mô tả chính xác ý nào đang bị thiếu"
     }
   ],
   "summary_vn": "Đánh giá ngắn gọn 1 câu bằng tiếng Việt"
@@ -1377,7 +1548,7 @@ ANTWORTE NUR ALS VALIDES JSON:
         parts: [{ text: prompt }],
         expectJson: true,
         strictStrong: true,
-        maxTokens: 1800,
+        maxTokens: 2200,
         temperature: 0.05,
       });
       return res.status(200).json({ data: result });
@@ -1412,9 +1583,12 @@ BEREITS VORHANDENE ABSCHNITTE (NICHT doppelt wiederholen!):
 ${JSON.stringify(existingHeadings)}
 
 STRENGE REGELN:
-- Erstelle 1 bis 4 saubere Ergänzungs-Abschnitte ("sections"), die ALLE oben genannten fehlenden Inhalte, Stichpunkte, Begriffe und eventuellen Aufgaben/Lösungen (inkl. LaTeX & Casio fx-580VN X bei Rechenaufgaben) zu **100% vollständig** aus dem Originalmaterial nachliefern!
-- **In "content_de":** Vollständiger deutscher Originalinhalt mit \`###\`-Unterüberschriften / Listen / Markdown-Tabellen. **KEIN ENGLISCH!**
-- **In "content_vn":** Vollständige vietnamesische Übersetzung aller Punkte + kurze, leicht verständliche Lehrer-Erklärung (*Lời giáo viên*).
+- Erstelle 1 bis 3 schlanke, präzise Ergänzungs-Abschnitte ("sections"), die AUSSCHLIESSLICH die oben genannten fehlenden Inhalte/Aufgaben nachliefern — **WIEDERHOLE NIEMALS bereits vorhandene Abschnitte oder die komplette Lektion!**
+- Nutze einen konkreten deutschen Fachtitel (NICHT das Präfix "Ergänzung: ..." mit dem kompletten Lektionstitel wiederholen!).
+- **In "content_de":** 100% NUR Deutsch, sauber strukturiert, KEIN Englisch, KEIN HTML (\`<u>\`), KEIN \`\`\`!
+- **In "content_vn":** 100% saubere, fachlich exakte vietnamesische Übersetzung + tiefgehende Lehrer-Erklärung (*Lời giáo viên*).
+
+${IHK_GERMAN_LAW_ACCURACY_RULES}
 
 VOLLSTÄNDIGES ORIGINALMATERIAL:
 ${sourceText.slice(0, 8000)}
@@ -1444,6 +1618,9 @@ ANTWORTE NUR ALS VALIDES JSON:
         maxTokens: 5500,
         temperature: isCalcFill ? 0.05 : 0.15,
       });
+      if (result && Array.isArray(result.sections)) {
+        sanitizeLessonObject(result);
+      }
       return res.status(200).json({ data: result });
     }
 
