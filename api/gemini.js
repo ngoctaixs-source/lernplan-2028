@@ -1,65 +1,89 @@
 const ADMIN_EMAIL = 'ngoctaixs@gmail.com';
 
-// Groq: siêu tốc, miễn phí 1.000 - 14.400 lượt/ngày
-// - INSTANT: dành riêng cho tra từ điển 1 từ (~150-300ms!)
+// =============================================================================
+// 1. OPENROUTER ENGINE (ƯU TIÊN SỐ 1 — NẠP TRẢ TRƯỚC 5–10$, 1M CONTEXT, KHÔNG 413!)
+// Có thể ghi đè bất kỳ tầng nào qua biến môi trường trên Vercel nếu muốn đổi model sau này.
+// =============================================================================
+const OPENROUTER_VISION_MODELS = [
+  process.env.OPENROUTER_VISION_MODEL,
+  'google/gemini-2.5-flash',
+  'openai/gpt-4.1-mini',
+  'google/gemini-2.0-flash-001',
+].filter(Boolean);
+
+const OPENROUTER_REASONING_MODELS = [
+  process.env.OPENROUTER_REASONING_MODEL,
+  'google/gemini-2.5-pro',
+  'openai/o4-mini',
+  'anthropic/claude-3.7-sonnet',
+  'google/gemini-2.5-flash',
+].filter(Boolean);
+
+const OPENROUTER_STRONG_MODELS = [
+  process.env.OPENROUTER_STRONG_MODEL,
+  'google/gemini-2.5-flash',
+  'openai/gpt-4.1-mini',
+  'deepseek/deepseek-chat',
+].filter(Boolean);
+
+const OPENROUTER_FAST_MODELS = [
+  process.env.OPENROUTER_FAST_MODEL,
+  'google/gemini-2.5-flash-lite',
+  'google/gemini-2.5-flash',
+  'openai/gpt-4.1-mini',
+].filter(Boolean);
+
+// Bảng ước tính giá dự phòng ($ / 1 triệu token) phòng trường hợp nhà cung cấp không trả sẵn usage.cost
+const FALLBACK_COST_PER_1M = {
+  'google/gemini-2.5-pro': { in: 1.25, out: 10.0 },
+  'google/gemini-2.5-flash': { in: 0.3, out: 2.5 },
+  'google/gemini-2.5-flash-lite': { in: 0.1, out: 0.4 },
+  'google/gemini-2.0-flash-001': { in: 0.1, out: 0.4 },
+  'openai/o4-mini': { in: 1.1, out: 4.4 },
+  'openai/gpt-4.1-mini': { in: 0.4, out: 1.6 },
+  'anthropic/claude-3.7-sonnet': { in: 3.0, out: 15.0 },
+  'deepseek/deepseek-chat': { in: 0.27, out: 1.1 },
+};
+
+// =============================================================================
+// 2. DỰ PHÒNG (KHI CHƯA GẮN OPENROUTER_API_KEY) — ĐÃ GỠ MODEL 404 (llama-3.3-70b-versatile)!
+// =============================================================================
 const GROQ_INSTANT_MODELS = [
   'llama-3.1-8b-instant',
   'meta-llama/llama-4-scout-17b-16e-instruct',
-  'llama-3.3-70b-versatile',
 ];
-// - STRONG LOCK (Miễn phí chất lượng cao nhất trên Groq): ưu tiên model lớn nhất (120B/70B/Qwen/Maverick) + tự dò live nếu Groq đổi tên model!
 const GROQ_STRONG_MODELS = [
   'openai/gpt-oss-120b',
-  'llama-3.3-70b-versatile',
   'qwen/qwen3-32b',
   'meta-llama/llama-4-maverick-17b-128e-instruct',
 ];
-// - TEXT (Cho việc phụ như lọc trang PDF, trích thêm từ vựng/flashcard): ưu tiên model mạnh
 const GROQ_TEXT_MODELS = [
-  'llama-3.3-70b-versatile',
   'openai/gpt-oss-120b',
+  'qwen/qwen3-32b',
   'meta-llama/llama-4-maverick-17b-128e-instruct',
   'meta-llama/llama-4-scout-17b-16e-instruct',
-];
-// - PAID REASONING (Trả phí cực rẻ — CHỈ dùng cho Chấm bài tự luận & Bài toán Kế toán/Tài chính!)
-const OPENAI_REASONING_MODELS = [
-  'o4-mini',
-  'gpt-4.1-mini',
-];
-const DEEPSEEK_REASONING_MODELS = [
-  'deepseek-reasoner',
-  'deepseek-chat',
 ];
 const GROQ_VISION_MODELS = [
   'meta-llama/llama-4-maverick-17b-128e-instruct',
   'meta-llama/llama-4-scout-17b-16e-instruct',
 ];
+const OPENAI_REASONING_MODELS = ['o4-mini', 'gpt-4.1-mini'];
+const DEEPSEEK_REASONING_MODELS = ['deepseek-reasoner', 'deepseek-chat'];
 
-// Gemini STRONG (CHỈ dùng bản Pro & Full Flash đời mới — TUYỆT ĐỐI CẤM bản flash-lite yếu cho chấm bài/soạn bài/vá bài!)
 const GEMINI_REASONING_MODELS = [
-  'gemini-3.8-flash',
-  'gemini-3.7-flash',
-  'gemini-3.6-flash',
-  'gemini-3.5-flash',
   'gemini-2.5-pro',
-  'gemini-3.1-pro-preview',
+  'gemini-2.5-flash',
   'gemini-pro-latest',
   'gemini-flash-latest',
 ];
-// Gemini VISION (Đọc OCR ảnh PDF / chữ viết tay siêu chuẩn & nhanh — tránh treo 504!)
 const GEMINI_VISION_MODELS = [
-  'gemini-3.5-flash',
-  'gemini-3.6-flash',
-  'gemini-3.7-flash',
-  'gemini-3.8-flash',
+  'gemini-2.5-flash',
   'gemini-flash-latest',
-  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash-lite',
 ];
-// Gemini LITE (CHỈ dùng cho tra từ điển 1 từ siêu tốc instant=true hoặc tác vụ phụ)
 const GEMINI_LITE_MODELS = [
-  'gemini-3.5-flash',
-  'gemini-flash-latest',
-  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
   'gemini-flash-lite-latest',
 ];
 
@@ -67,6 +91,15 @@ let cachedGeminiModels = { models: null, at: 0 };
 let cachedGroqModels = { models: null, at: 0 };
 let groqVisionUnavailableUntil = 0;
 const modelCooldown = new Map();
+
+function hasHighContextProvider() {
+  return Boolean(
+    (process.env.OPENROUTER_API_KEY || '').trim() ||
+      (process.env.OPENAI_API_KEY || '').trim() ||
+      (process.env.DEEPSEEK_API_KEY || '').trim() ||
+      (process.env.GEMINI_API_KEY || '').trim()
+  );
+}
 
 async function verifyUser(req) {
   const authHeader = req.headers.authorization || '';
@@ -93,7 +126,7 @@ async function verifyUser(req) {
 
 function cleanJsonString(raw) {
   if (!raw) return '';
-  let text = raw.trim();
+  let text = String(raw).trim();
   if (text.startsWith('```')) {
     text = text.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
   }
@@ -105,6 +138,28 @@ function cleanJsonString(raw) {
   return text;
 }
 
+function estimateUsageCost(modelId, rawUsage) {
+  const promptTokens = Number(rawUsage?.prompt_tokens || 0);
+  const completionTokens = Number(rawUsage?.completion_tokens || 0);
+  const totalTokens = Number(rawUsage?.total_tokens || promptTokens + completionTokens);
+  let costUsd = typeof rawUsage?.cost === 'number' && !Number.isNaN(rawUsage.cost) ? rawUsage.cost : null;
+  if (costUsd === null) {
+    const cleanId = String(modelId || '').replace(/^openrouter\//i, '');
+    const rate = FALLBACK_COST_PER_1M[cleanId];
+    if (rate) {
+      costUsd = (promptTokens / 1e6) * rate.in + (completionTokens / 1e6) * rate.out;
+    } else {
+      costUsd = 0;
+    }
+  }
+  return {
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    total_tokens: totalTokens,
+    cost_usd: Number(costUsd.toFixed(6)),
+  };
+}
+
 // =============================================================================
 // BỘ LÀM SẠCH OUTPUT MÁY CHỦ (GỠ THẺ HTML <u>, RÁC ONENOTE, CODE FENCE ```, LẪN NGÔN NGỮ)
 // =============================================================================
@@ -112,7 +167,6 @@ function sanitizeSectionMarkdown(raw = '', { isGerman = false } = {}) {
   let s = String(raw || '');
   if (!s.trim()) return '';
 
-  // 1. Gỡ thẻ HTML thô lọt từ OCR/AI (<u>, <br>, <b>, <i>)
   s = s
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/?u>/gi, '**')
@@ -120,7 +174,6 @@ function sanitizeSectionMarkdown(raw = '', { isGerman = false } = {}) {
     .replace(/<\/?(?:i|em)>/gi, '*')
     .replace(/<\/?p>/gi, '\n');
 
-  // 2. Gỡ khung ```text / ``` bị render lỗi -> giữ nguyên nội dung phím bên trong
   s = s.replace(/```[a-zA-Z0-9_-]*\s*\n([\s\S]*?)```/g, (_m, inner) => {
     const cleaned = String(inner || '').trim();
     if (!cleaned) return '';
@@ -133,7 +186,6 @@ function sanitizeSectionMarkdown(raw = '', { isGerman = false } = {}) {
   });
   s = s.replace(/```+/g, '');
 
-  // 3. Lọc từng dòng rác đầu trang OneNote (Logo trường, Datum: ___, ngày giờ xuất OneNote, tên file .pdf thô)
   const junkLineRe = [
     /^\s*\[?\s*Logo\s*:[^\]]*\]?\s*$/i,
     /^\s*(?:Staatliche\s+)?Berufsschule\s+[A-ZÄÖÜ][a-zäöüß]+\s*$/i,
@@ -146,10 +198,11 @@ function sanitizeSectionMarkdown(raw = '', { isGerman = false } = {}) {
 
   let lines = s.split('\n').filter((line) => !junkLineRe.some((re) => re.test(line)));
 
-  // 4. Nếu AI lỡ nhồi khối "Übersetzung (Vietnamese):" vào trong content_de -> cắt bỏ phần bị lặp tiếng Việt
   if (isGerman) {
     const vnLeakIdx = lines.findIndex((ln) =>
-      /^\s*(?:#{1,4}\s*)?(?:\*\*)?(?:Übersetzung\s*\(Vietnamese\)|Bản\s+dịch\s+tiếng\s+Việt|Giải\s+đáp\s+chi\s+tiết\s*\(|Công\s+thức\s*:)/i.test(ln)
+      /^\s*(?:#{1,4}\s*)?(?:\*\*)?(?:Übersetzung\s*\(Vietnamese\)|Bản\s+dịch\s+tiếng\s+Việt|Giải\s+đáp\s+chi\s+tiết\s*\(|Công\s+thức\s*:)/i.test(
+        ln
+      )
     );
     if (vnLeakIdx > 2) {
       lines = lines.slice(0, vnLeakIdx);
@@ -167,8 +220,12 @@ function sanitizeLessonObject(les) {
         if (!sec || typeof sec !== 'object') return sec;
         return {
           ...sec,
-          heading_de: sanitizeSectionMarkdown(sec.heading_de || '', { isGerman: true }).replace(/^\*\*|\*\*$/g, '').trim(),
-          heading_vn: sanitizeSectionMarkdown(sec.heading_vn || '', { isGerman: false }).replace(/^\*\*|\*\*$/g, '').trim(),
+          heading_de: sanitizeSectionMarkdown(sec.heading_de || '', { isGerman: true })
+            .replace(/^\*\*|\*\*$/g, '')
+            .trim(),
+          heading_vn: sanitizeSectionMarkdown(sec.heading_vn || '', { isGerman: false })
+            .replace(/^\*\*|\*\*$/g, '')
+            .trim(),
           content_de: sanitizeSectionMarkdown(sec.content_de || '', { isGerman: true }),
           content_vn: sanitizeSectionMarkdown(sec.content_vn || '', { isGerman: false }),
         };
@@ -178,45 +235,218 @@ function sanitizeLessonObject(les) {
   return les;
 }
 
-// BỘ QUY TẮC VÀNG CHỐNG DỊCH SAI LUẬT/THUẾ ĐỨC & CHỐNG BỊA SỐ (DÙNG CHUNG CHO SOẠN BÀI, KIỂM ĐỊNH & VÁ BÀI)
-const IHK_GERMAN_LAW_ACCURACY_RULES = `VERBINDLICHE IHK-FACH-, STEUER-, RECHTS- & ÜBERSETZUNGSREGELN (NULL FEHLER!):
-1. **NULL HALLUZINATION — KEINE ERFUNDENEN ZAHLEN ODER PARAGRAPHEN:**
+// BỘ QUY TẮC VÀNG CHỐNG DỊCH SAI LUẬT/THUẾ ĐỨC, TRÍCH DẪN NGUỒN [Trang X] & CHỐNG BỊA SỐ
+const IHK_GERMAN_LAW_ACCURACY_RULES = `VERBINDLICHE IHK-FACH-, STEUER-, RECHTS-, QUELLEN- & ÜBERSETZUNGSREGELN (NULL FEHLER!):
+1. **NULL HALLUZINATION — PFLICHT-SEITENANGABEN [Seite X] / [Trang X] & UNSICHERHEITS-FLAG:**
    - Erfinde NIEMALS Beträge, Freigrenzen (z. B. NIEMALS "5.000 € Jahreshonorar"!), fiktive Beispiel-Honorare oder falsche Paragraphen (z. B. Wohnsitz = § 8 AO, gewöhnlicher Aufenthalt = § 9 AO — NIEMALS "§ 8 EStG"!).
-   - Arbeite AUSSCHLIESSLICH mit den echten Zahlen/Fakten aus dem Originaldokument und geltendem deutschem Recht (BGB, HGB, EStG, UStG, KSVG, UrhG, VStättV).
-   - Wenn das Lehrer-Arbeitsblatt offensichtlich einen Tippfehler in der Absatznummer hat (z. B. "(4)" statt "(5)" oder "(5)" statt "(2)" bei § 50a EStG), übernimm den Inhalt fachlich korrekt und füge in Klammern einen kurzen Hinweis ein (z. B. "[Lưu ý: phiếu gốc in nhầm số khoản — đúng theo luật là § 50a Abs. ... EStG]").
-   - Wenn das Arbeitsblatt gezielte Lücken hat (z. B. "(_________) Der Steuerabzug beträgt 15 Prozent" oder leere Felder "Antwort:" / "MERKE:"), FÜLLE diese Lücken fachlich korrekt aus (z. B. **Brutto-/Pauschalbesteuerung** bei § 50a Abs. 2, **Nettobesteuerung** bei § 50a Abs. 3)!
+   - **QUELLENBELEG (PFLICHT bei mehrseitigen Unterlagen):** Wenn das Originalmaterial Seitenmarkierungen (\`=== Seite X ===\` oder \`=== Ảnh gốc Trang X ===\`) enthält, kennzeichne zentrale Fakten, Paragraphen, Zahlen, Tabellen und Aufgabenlösungen direkt mit \`[Seite X]\` (in \`content_de\`) bzw. \`[Trang X]\` (in \`content_vn\`), damit der Schüler jede Aussage in 3 Sekunden im Original verifizieren kann!
+   - **UNSICHERHEITS-FLAG (STATT RATEN!):** Ist eine handschriftliche Zahl, Tabelle oder Rechenannahme im Original unleserlich oder unvollständig, rate NIEMALS — schreibe klar \`[Bitte im Original prüfen: ...]\` (DE) bzw. \`[Cần kiểm tra lại bản gốc: ...]\` (VN)!
+   - Arbeite AUSSCHLIESSLICH mit den echten Zahlen/Fakten aus dem Originaldokument und geltendem deutschem Recht (BGB, HGB, EStG, UStG, KSVG, UrhG, MVStättV/VStättV).
+   - Wenn das Lehrer-Arbeitsblatt offensichtlich einen Tippfehler in der Absatznummer hat (z. B. "(4)" statt "(5)" bei § 50a EStG), übernimm den Inhalt fachlich korrekt und füge in Klammern einen kurzen Hinweis ein.
+   - Wenn das Arbeitsblatt gezielte Lücken hat (z. B. "(_________)" oder leere Felder "Antwort:" / "MERKE:"), FÜLLE diese Lücken fachlich korrekt aus!
 2. **KRITISCHE DEUTSCHE STEUER-/RECHTSBEGRIFFE & ÜBERSETZUNGSFALLEN (IMMER KORREKT!):**
-   - **Werbungskosten** (§ 9 EStG) = *chi phí nghề nghiệp / chi phí phát sinh trực tiếp để tạo ra thu nhập* — **NIEMALS** "chi phí quảng cáo" (das wäre Werbekosten)!
+   - **Werbungskosten** (§ 9 EStG) = *chi phí nghề nghiệp / chi phí phát sinh trực tiếp để tạo ra thu nhập* — **NIEMALS** "chi phí quảng cáo"!
    - **artistische Darbietungen** = *biểu diễn xiếc / tạp kỹ / nhào lộn* — **NIEMALS** "hài kịch"!
+   - **MVStättV / VStättV (Versammlungsstättenverordnung — § 1, § 7, § 10):**
+     * § 1 Anwendungsbereich: Versammlungsräume > 200 Besucher (oder mehrere Räume mit gemeinsamen Rettungswegen > 200), im Freien > 1.000 Besucher (mit Szenenflächen/Tribünen), Sportstadien > 5.000 Besucher.
+     * § 7 Rettungswege (lückensichere Fluchtwegbreiten: 1,20 m je 200 Personen im Gebäude, im Freien je 600 Personen; Mindestbreite 1,20 m) & § 10 Bestuhlung/Gänge — IMMER exakt nach Wortlaut der Verordnung trennen!
    - **Rollen bei § 50a EStG (Ausländersteuer) — NIEMALS VERTAUSCHEN:**
      * Ausländischer Künstler / Band = **Leistungserbringer** = **Gläubiger der Vergütung** = **Steuerschuldner** (người chịu thuế).
      * Deutscher Veranstalter / Eventagentur = **Leistungsempfänger** = **Schuldner der Vergütung** = **Auftraggeber** (NIEMALS "Arbeitgeber" bei selbstständigen Künstlern!) = verpflichtet zu Steuerabzug, Anmeldung & Abführung ans **Bundeszentralamt für Steuern (BZSt)** bis zum 10. des Folgemonats nach Quartalsende und **haftet** (§ 50a Abs. 5 S. 4 EStG).
    - **"Der Steuerschuldner kann in Anspruch genommen werden..."** = *Chính người chịu thuế (nghệ sĩ) vẫn có thể bị cơ quan thuế (BZSt/Finanzamt) truy thu trực tiếp nếu bên trả thù lao không khấu trừ đúng quy định* — **NIEMALS** "người nhận thù lao yêu cầu bồi thường"!
    - **Freigrenze vs. Freibetrag (KRITISCH!):**
-     * **250,00 € je Darbietung** (§ 50a Abs. 2 S. 3 EStG) ist eine **Freigrenze** (NIEMALS "Steuerfreibetrag" nennen!): Bis 250,00 € = 0 € Steuer; ab 250,01 € wird **100 % des gesamten Honorars** besteuert — die 250 € werden NIEMALS abgezogen!
+     * **250,00 € je Darbietung** (§ 50a Abs. 2 S. 3 EStG) ist eine **Freigrenze** (NIEMALS "Steuerfreibetrag"!): Bis 250,00 € = 0 € Steuer; ab 250,01 € wird **100 % des gesamten Honorars** besteuert — die 250 € werden NIEMALS abgezogen!
    - **Ausländersteuer-Satz (§ 50a Abs. 2 EStG) & Solidaritätszuschlag (5,5 %):**
-     * Bei **Bruttohonorarvereinbarung** (Honorar = 100 %): Reiner ESt-Abzug = **15 %**; inkl. **5,5 % Solidaritätszuschlag** auf die ESt ergibt sich der IHK-Gesamtabzug von **15,825 %** ($15\% \times 1{,}055$). Zeige bei Rechenaufgaben zu § 50a Abs. 2 EStG IMMER klar **beide Werte**: ESt 15 % UND Gesamtsteuer inkl. 5,5 % SolZ (15,825 %), damit der Schüler für beide Bewertungsschemata (Schule/IHK) vorbereitet ist!
-     * Bei **Nettohonorarvereinbarung** (Veranstalter übernimmt die Steuer zusätzlich): Hochrechnung ($\div 0{,}85$ bzw. $\div 0{,}84175$ inkl. SolZ -> 18,80 % vom Nettohonorar).
+     * Bruttohonorarvereinbarung: Reiner ESt-Abzug = **15 %**; inkl. **5,5 % SolZ** = **15,825 %** ($15\% \times 1{,}055$). Zeige bei Rechenaufgaben IMMER klar beide Werte!
+     * Nettohonorarvereinbarung: Hochrechnung ($\div 0{,}85$ bzw. $\div 0{,}84175$ inkl. SolZ -> 18,80 % vom Nettohonorar).
    - **Reisekosten (§ 50a Abs. 2 S. 2 EStG):**
-     * Vom Veranstalter übernommene oder erstattete Fahrt- und Übernachtungskosten gehören NICHT zu den steuerpflichtigen Einnahmen, **sofern sie die tatsächlichen Kosten nicht übersteigen UND durch Belege/Nachweise belegt sind**! NIEMALS behaupten, dass Kosten "ohne Nachweis steuerfrei" seien!
+     * Fahrt- und Übernachtungskosten sind nur dann steuerfrei, **sofern sie die tatsächlichen Kosten nicht übersteigen UND durch Belege/Nachweise belegt sind**! NIEMALS "ohne Nachweis steuerfrei" behaupten!
 3. **SAUBERE TRENNUNG, NULL MÜLL & KEIN FAKE-CASIO:**
-   - **KEIN OneNote-Kopf-Müll:** Ignoriere komplett Schullogos ("[Logo: ...]"), "Staatliche Berufsschule...", leere "Datum: ___"-Zeilen, Export-Zeitstempel ("Mittwoch, 13. November...") und rohe Dateinamen ("3.3 S_ASt_...").
-   - **KEINE HTML-Tags** (NIEMALS \`<u>\`, \`<br>\`) und **KEINE dreifachen Backticks** (\`\`\`\`) im Text!
-   - **STRIKTE SPRACHTRENNUNG:**
-     * \`content_de\`: **100 % NUR DEUTSCH** — NIEMALS vietnamesische Übersetzungsblöcke ("Übersetzung (Vietnamese):") in \`content_de\`!
-     * \`content_vn\`: **100 % VIETNAMESISCH** (nur wichtige deutsche IHK-Fachbegriffe fett markieren) — NIEMALS ganze deutsche Absätze oder deutsche "Lời giáo viên"-Texte in \`content_vn\`!
-   - **KEINE DOPPELUNGEN:** Gib die Original-Situation nur EINMAL sauber wieder — wiederhole sie nicht in mehreren Abschnitten.
-   - **CASIO fx-580VN X NUR BEI ECHTEN RECHENAUFGABEN:** Zeige Casio-Tastenfolgen NUR bei echten Berechnungen (Prozent, Brutto/Netto, Steuern, KSK, Break-even, Kalkulation, Bilanzkennzahlen) als Inline-Backticks wie \`[ 20000 ] [ × ] [ 0.15825 ] [ = ]\`. Bei reinen Rechts-/Theoriefragen oder trivialem "0 €" KEIN Casio-Block (und NIEMALS die Bruchtaste \`[ ■/□ ]\` für eine Subtraktion missbrauchen!).
-   - **SAUBERES LaTeX:** Vietnamesische Wörter in LaTeX IMMER in \`\\text{...}\` setzen (z. B. \`$$\\text{Thuế} = \\text{Thù lao gộp} \\times 15{,}825\\%$$\`), damit Wörter nicht zusammenkleben.
-4. **ANTI-TEXTWAND & ANTI-ABBRUCH (KEINE GESETZES-BLEIWÜSTEN, KEINE KURZEN STUMMEL-LEKTIONEN!):**
-   - **GESETZESTEXTE SINNVOLL VERDICHTEN (SEHR WICHTIG!):**
-     * Kopiere oder erfinde NIEMALS seitenlange irrelevante Gesetzestext-Passagen aus dem Gedächtnis oder aus rohen Gesetzes-Ausdrucken (z. B. NIEMALS "Wirtschaftszone", "Festlandsockel", "Meeresboden", "künstliche Inseln", Diplomaten-Sonderregeln in § 1 Abs. 2/3 EStG oder seitenlange Behörden-Verfahrensabsätze, die für Veranstaltungskaufleute völlig irrelevant sind!).
-     * Wenn die Vorlage einen langen, ungekürzten Gesetzestext enthält, **destilliere** ihn auf die **100 % IHK-prüfungsrelevanten Kernregeln** (Definition, Voraussetzungen, Ausnahmen, Prozentsätze, Fristen, genaue §-Angaben) in klaren Stichpunkten oder einer kompakten Tabelle!
-     * **Richtwert pro Abschnitt:** Jeder Abschnitt bleibt klar lesbar (ca. 120–420 Wörter pro Sprache, NIEMALS eine 2.000-Wörter-Textwand in einem Abschnitt!).
-   - **KEINE STUMMEL-LEKTIONEN:** Umgekehrt darfst du NIEMALS echte Lerninhalte, Praxisbeispiele, Situationen oder Aufgaben überspringen oder auf 1–2 dürre Sätze eindampfen. Jede Lektion muss alle echten Themenpunkte & Aufgaben des Dokuments vollständig, ausgewogen und prüfungsreif (3 bis 8 saubere Abschnitte) abdecken!`;
+   - **KEIN OneNote-Kopf-Müll** (\`[Logo: ...]\`, "Staatliche Berufsschule...", \`Datum: ___\`, Export-Zeitstempel, rohe Dateinamen).
+   - **KEINE HTML-Tags** (\`<u>\`, \`<br>\`) und **KEINE dreifachen Backticks** (\`\`\`\`) im Text!
+   - **STRIKTE SPRACHTRENNUNG:** \`content_de\` = 100 % NUR Deutsch; \`content_vn\` = 100 % Vietnamesisch (nur deutsche IHK-Fachbegriffe fett markieren).
+   - **KEINE DOPPELUNGEN:** Gib die Original-Situation nur EINMAL sauber wieder.
+   - **CASIO fx-580VN X NUR BEI ECHTEN RECHENAUFGABEN** als Inline-Backticks wie \`[ 20000 ] [ × ] [ 0.15825 ] [ = ]\`.
+   - **SAUBERES LaTeX:** Vietnamesische Wörter in LaTeX IMMER in \`\\text{...}\` setzen.
+4. **ANTI-TEXTWAND & ANTI-ABBRUCH:**
+   - Kopiere NIEMALS seitenlange irrelevante Gesetzestext-Passagen (z. B. "Wirtschaftszone", "Festlandsockel", "Meeresboden", "künstliche Inseln"). Destilliere lange Gesetze auf die 100 % IHK-prüfungsrelevanten Kernregeln (ca. 120–420 Wörter pro Abschnitt).
+   - Überspringe umgekehrt NIEMALS echte Lerninhalte, Praxisbeispiele, Situationen oder Aufgaben — decke alle Themenpunkte & Aufgaben ausgewogen (3 bis 9 saubere Abschnitte) ab!`;
 
 // =============================================================================
-// GROQ ENGINE (Bỏ qua gọi list-models lúc khởi động để giảm độ trễ xuống tối thiểu)
+// BỘ CHUYỂN ĐỔI PARTS -> OPENAI/OPENROUTER MESSAGES
+// =============================================================================
+function partsToOpenAIContent(parts) {
+  const hasImages = parts.some((p) => p.inlineData?.data);
+  if (!hasImages) {
+    return parts.map((p) => p.text || '').join('\n\n');
+  }
+  return parts.map((p) => {
+    if (p.inlineData?.data) {
+      const mime = p.inlineData.mimeType || 'image/jpeg';
+      return {
+        type: 'image_url',
+        image_url: { url: `data:${mime};base64,${p.inlineData.data}` },
+      };
+    }
+    return { type: 'text', text: p.text || '' };
+  });
+}
+
+// =============================================================================
+// OPENROUTER ENGINE (CHÍNH — 1 KEY DUY NHẤT, PHÂN TẦNG THÔNG MINH, ĐẾM TIỀN CHÍNH XÁC)
+// =============================================================================
+async function requestOpenRouterModel(
+  orKey,
+  model,
+  parts,
+  expectJson,
+  { timeoutMs = 52000, maxTokens = 12000, temperature = 0.2, chatMessages = null } = {}
+) {
+  const url = 'https://openrouter.ai/api/v1/chat/completions';
+  const messages =
+    Array.isArray(chatMessages) && chatMessages.length > 0
+      ? chatMessages
+      : [
+          ...(expectJson
+            ? [{ role: 'system', content: 'Respond with valid JSON only. No markdown fences or extra text.' }]
+            : []),
+          { role: 'user', content: partsToOpenAIContent(parts) },
+        ];
+
+  const isReasoning = /o[134]-mini|gemini-2\.5-pro|deepseek-r1/i.test(model);
+  const effectiveMaxTokens = isReasoning ? Math.min(16384, Math.max(maxTokens + 3000, 10000)) : maxTokens;
+
+  const attempt = async (useJsonFormat) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const body = {
+        model,
+        messages,
+        max_tokens: effectiveMaxTokens,
+        usage: { include: true },
+        ...(!/^openai\/o[134]/i.test(model) ? { temperature } : {}),
+        ...(useJsonFormat ? { response_format: { type: 'json_object' } } : {}),
+      };
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${orKey}`,
+          'HTTP-Referer': 'https://lernplan-2028.vercel.app',
+          'X-Title': 'LernPlan 2028 IHK',
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      const data = await res.json().catch(() => ({}));
+      return { res, data };
+    } catch (err) {
+      clearTimeout(timer);
+      return { netErr: err };
+    }
+  };
+
+  let { res, data, netErr } = await attempt(expectJson);
+  if (netErr) {
+    return { ok: false, status: 0, error: `[OpenRouter/${model}] Lỗi mạng/timeout: ${netErr.message}` };
+  }
+
+  if (!res.ok && res.status === 400 && expectJson && /json|response_format/i.test(data?.error?.message || '')) {
+    const retry = await attempt(false);
+    if (retry.netErr) {
+      return { ok: false, status: 0, error: `[OpenRouter/${model}] Lỗi mạng/timeout: ${retry.netErr.message}` };
+    }
+    res = retry.res;
+    data = retry.data;
+  }
+
+  if (!res.ok) {
+    const msg = data?.error?.message || `HTTP ${res.status}`;
+    if (res.status === 404) modelCooldown.set(`or:${model}`, Date.now() + 30 * 60 * 1000);
+    else if (res.status === 429) modelCooldown.set(`or:${model}`, Date.now() + 60 * 1000);
+    else if (res.status === 503 || res.status === 502) modelCooldown.set(`or:${model}`, Date.now() + 25 * 1000);
+    return { ok: false, status: res.status, error: `[OpenRouter/${model}] (${res.status}): ${msg}` };
+  }
+
+  const text = (data?.choices?.[0]?.message?.content || '').trim();
+  const usage = estimateUsageCost(model, data?.usage);
+  if (!text) {
+    return { ok: false, status: 200, error: `[OpenRouter/${model}] Trả về nội dung trống.` };
+  }
+
+  if (!expectJson) {
+    return { ok: true, data: text, model: `openrouter/${model}`, usage };
+  }
+
+  try {
+    return { ok: true, data: JSON.parse(cleanJsonString(text)), model: `openrouter/${model}`, usage };
+  } catch {
+    return { ok: false, status: 200, error: `[OpenRouter/${model}] JSON chưa chuẩn hoặc bị cắt.` };
+  }
+}
+
+async function callOpenRouter({
+  parts = [],
+  chatMessages = null,
+  expectJson = true,
+  preferReasoning = false,
+  strictStrong = false,
+  fastPack = false,
+  instant = false,
+  maxTokens = 12000,
+  temperature = null,
+}) {
+  const orKey = (process.env.OPENROUTER_API_KEY || '').trim();
+  if (!orKey) return { ok: false, errors: [], outOfCredits: false };
+
+  const hasImagesInParts = Array.isArray(parts) && parts.some((p) => p.inlineData?.data);
+  const hasImagesInChat =
+    Array.isArray(chatMessages) &&
+    chatMessages.some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === 'image_url'));
+  const hasImages = hasImagesInParts || hasImagesInChat;
+
+  const preferred = hasImages
+    ? OPENROUTER_VISION_MODELS
+    : instant || fastPack
+    ? OPENROUTER_FAST_MODELS
+    : preferReasoning
+    ? OPENROUTER_REASONING_MODELS
+    : OPENROUTER_STRONG_MODELS;
+
+  const now = Date.now();
+  const ready = preferred.filter((m) => (modelCooldown.get(`or:${m}`) || 0) <= now);
+  const cooling = preferred.filter((m) => (modelCooldown.get(`or:${m}`) || 0) > now);
+  const order = [...ready, ...cooling];
+
+  const errors = [];
+  const deadline = Date.now() + (instant ? 16000 : 54000);
+
+  for (const model of order.slice(0, 3)) {
+    const remaining = deadline - Date.now();
+    if (remaining < 5000) break;
+
+    const res = await requestOpenRouterModel(orKey, model, parts, expectJson, {
+      timeoutMs: Math.min(instant ? 12000 : 50000, remaining),
+      maxTokens: instant ? Math.min(maxTokens, 800) : maxTokens,
+      temperature: temperature !== null ? temperature : instant ? 0.1 : strictStrong || preferReasoning ? 0.1 : 0.25,
+      chatMessages,
+    });
+    if (res.ok) {
+      return { ok: true, data: res.data, model: res.model, usage: res.usage };
+    }
+    errors.push(res.error);
+    if (res.status === 402 || /insufficient credits|more credits/i.test(res.error)) {
+      return { ok: false, errors, outOfCredits: true };
+    }
+  }
+
+  return { ok: false, errors, outOfCredits: false };
+}
+
+// =============================================================================
+// GROQ ENGINE (DỰ PHÒNG — ĐÃ GỠ 404 & TÁCH RÕ 413 KHỎI 429)
 // =============================================================================
 async function discoverGroqModels(groqKey, forceRefresh = false) {
   const now = Date.now();
@@ -240,23 +470,6 @@ async function discoverGroqModels(groqKey, forceRefresh = false) {
   }
 }
 
-function partsToOpenAIContent(parts) {
-  const hasImages = parts.some((p) => p.inlineData?.data);
-  if (!hasImages) {
-    return parts.map((p) => p.text || '').join('\n\n');
-  }
-  return parts.map((p) => {
-    if (p.inlineData?.data) {
-      const mime = p.inlineData.mimeType || 'image/jpeg';
-      return {
-        type: 'image_url',
-        image_url: { url: `data:${mime};base64,${p.inlineData.data}` },
-      };
-    }
-    return { type: 'text', text: p.text || '' };
-  });
-}
-
 async function requestGroqModel(
   groqKey,
   model,
@@ -275,10 +488,9 @@ async function requestGroqModel(
           { role: 'user', content: partsToOpenAIContent(parts) },
         ];
 
-  // Reasoning models trên Groq (gpt-oss-120b, qwen3...) dùng chung quỹ max_tokens cho cả bước suy luận lẫn JSON -> cộng dư 4500 token để không bị cắt ngang bài!
   const isGroqReasoningModel = /gpt-oss|qwen3|deepseek-r1|kimi/i.test(model);
   const initialMaxTokens =
-    isGroqReasoningModel && maxTokens >= 3500 ? Math.min(16000, maxTokens + 4500) : maxTokens;
+    isGroqReasoningModel && maxTokens >= 3500 ? Math.min(16000, maxTokens + 4500) : Math.min(8000, maxTokens);
 
   const attempt = async (useJsonFormat, tokenCap = initialMaxTokens) => {
     const controller = new AbortController();
@@ -310,22 +522,27 @@ async function requestGroqModel(
 
   let { res, data, netErr } = await attempt(expectJson, initialMaxTokens);
   if (netErr) {
-    return { ok: false, error: `[Groq/${model}] Lỗi mạng/timeout: ${netErr.message}` };
+    return { ok: false, status: 0, error: `[Groq/${model}] Lỗi mạng/timeout: ${netErr.message}` };
   }
 
-  if (!res.ok && res.status === 400 && initialMaxTokens > maxTokens && /max_tokens|max_completion_tokens|context|exceeds/i.test(data?.error?.message || '')) {
-    const retryTok = await attempt(expectJson, maxTokens);
+  if (
+    !res.ok &&
+    res.status === 400 &&
+    initialMaxTokens > maxTokens &&
+    /max_tokens|max_completion_tokens|context|exceeds/i.test(data?.error?.message || '')
+  ) {
+    const retryTok = await attempt(expectJson, Math.min(8000, maxTokens));
     if (retryTok.netErr) {
-      return { ok: false, error: `[Groq/${model}] Lỗi mạng/timeout: ${retryTok.netErr.message}` };
+      return { ok: false, status: 0, error: `[Groq/${model}] Lỗi mạng/timeout: ${retryTok.netErr.message}` };
     }
     res = retryTok.res;
     data = retryTok.data;
   }
 
   if (!res.ok && res.status === 400 && expectJson && /json|response_format/i.test(data?.error?.message || '')) {
-    const retry = await attempt(false, maxTokens);
+    const retry = await attempt(false, Math.min(8000, maxTokens));
     if (retry.netErr) {
-      return { ok: false, error: `[Groq/${model}] Lỗi mạng/timeout: ${retry.netErr.message}` };
+      return { ok: false, status: 0, error: `[Groq/${model}] Lỗi mạng/timeout: ${retry.netErr.message}` };
     }
     res = retry.res;
     data = retry.data;
@@ -336,20 +553,21 @@ async function requestGroqModel(
     if (res.status === 404) modelCooldown.set(`groq:${model}`, Date.now() + 30 * 60 * 1000);
     else if (res.status === 429) modelCooldown.set(`groq:${model}`, Date.now() + 2 * 60 * 1000);
     else if (res.status === 503) modelCooldown.set(`groq:${model}`, Date.now() + 30 * 1000);
-    return { ok: false, error: `[Groq/${model}] (${res.status}): ${msg}` };
+    return { ok: false, status: res.status, error: `[Groq/${model}] (${res.status}): ${msg}` };
   }
 
   const text = (data?.choices?.[0]?.message?.content || '').trim();
+  const usage = estimateUsageCost(`groq/${model}`, data?.usage);
   if (!text) {
-    return { ok: false, error: `[Groq/${model}] Trả về nội dung trống.` };
+    return { ok: false, status: 200, error: `[Groq/${model}] Trả về nội dung trống.` };
   }
 
-  if (!expectJson) return { ok: true, data: text, model: `groq/${model}` };
+  if (!expectJson) return { ok: true, data: text, model: `groq/${model}`, usage };
 
   try {
-    return { ok: true, data: JSON.parse(cleanJsonString(text)), model: `groq/${model}` };
+    return { ok: true, data: JSON.parse(cleanJsonString(text)), model: `groq/${model}`, usage };
   } catch {
-    return { ok: false, error: `[Groq/${model}] JSON chưa chuẩn hoặc bị cắt.` };
+    return { ok: false, status: 200, error: `[Groq/${model}] JSON chưa chuẩn hoặc bị cắt.` };
   }
 }
 
@@ -360,7 +578,6 @@ function rankDiscoveredGroqModels(ids = [], { strictStrong = false, hasImages = 
   if (hasImages) {
     return clean.filter((id) => /vision|maverick|scout|llama-4|multimodal|vl/i.test(id));
   }
-
   if (instant) {
     return [...clean].sort((a, b) => {
       const score = (m) => (/instant|8b|mini|small/i.test(m) ? 30 : /scout|20b|17b/i.test(m) ? 20 : 10);
@@ -371,7 +588,7 @@ function rankDiscoveredGroqModels(ids = [], { strictStrong = false, hasImages = 
   const scoreStrong = (m) => {
     const lo = m.toLowerCase();
     if (/405b|120b|kimi|deepseek-r1|reasoning/i.test(lo)) return 100;
-    if (/70b|versatile|maverick/i.test(lo)) return 90;
+    if (/70b|maverick/i.test(lo)) return 90;
     if (/qwen|32b|27b|compound/i.test(lo)) return 80;
     if (/20b|17b|scout/i.test(lo)) return 60;
     if (/8b|instant|3b|1b/i.test(lo)) return 10;
@@ -380,7 +597,6 @@ function rankDiscoveredGroqModels(ids = [], { strictStrong = false, hasImages = 
 
   let candidates = [...clean].sort((a, b) => scoreStrong(b) - scoreStrong(a));
   if (strictStrong) {
-    // Khóa chất lượng: bỏ model siêu nhỏ 8B/instant nếu tài khoản có model lớn hơn
     const bigOnes = candidates.filter((m) => scoreStrong(m) >= 60);
     if (bigOnes.length > 0) candidates = bigOnes;
   }
@@ -391,7 +607,6 @@ async function callGroq({
   parts = [],
   chatMessages = null,
   expectJson = true,
-  preferReasoning = false,
   strictStrong = false,
   instant = false,
   maxTokens = 8000,
@@ -407,7 +622,6 @@ async function callGroq({
   const hasImages = hasImagesInParts || hasImagesInChat;
 
   const now = Date.now();
-  // Nếu đã biết tài khoản Groq không có model Vision -> bỏ qua ngay (0ms), đẩy thẳng sang Gemini Flash Vision!
   if (hasImages && groqVisionUnavailableUntil > now) {
     return { ok: false, errors: [], availableModels: [] };
   }
@@ -425,29 +639,26 @@ async function callGroq({
   const primaryOrder = [...ready, ...cooling];
 
   const reqOpts = {
-    timeoutMs: instant ? 10000 : 48000,
-    maxTokens: instant ? Math.min(maxTokens, 750) : maxTokens,
+    timeoutMs: instant ? 10000 : 45000,
+    maxTokens: instant ? Math.min(maxTokens, 750) : Math.min(maxTokens, 8000),
     temperature: temperature !== null ? temperature : instant ? 0.1 : strictStrong ? 0.1 : 0.25,
     chatMessages,
   };
 
   const errors = [];
   const tried = new Set();
-  const limitPrimary = strictStrong && !hasImages ? 2 : 3;
 
-  // 1. Gọi thẳng danh sách model ưu tiên (0ms trễ tìm model!)
-  for (const model of primaryOrder.slice(0, limitPrimary)) {
+  for (const model of primaryOrder.slice(0, 3)) {
     tried.add(model);
     const res = await requestGroqModel(groqKey, model, parts, expectJson, reqOpts);
-    if (res.ok) return { ok: true, data: res.data, model: res.model };
+    if (res.ok) return { ok: true, data: res.data, model: res.model, usage: res.usage };
     errors.push(res.error);
   }
 
-  // 2. Nếu bị 404 (Groq đổi ID model hoặc tài khoản mới chỉ mở một số model nhất định) -> TỰ DÒ LIVE danh sách model thật của key!
   const hit404 = errors.some((e) => /\(404\)|does not exist|do not have access/i.test(e));
   let discovered = [];
-  if (hit404 || (!hasImages && !instant && !strictStrong)) {
-    discovered = await discoverGroqModels(groqKey, hit404);
+  if (hit404) {
+    discovered = await discoverGroqModels(groqKey, true);
     const ranked = rankDiscoveredGroqModels(
       discovered.filter((m) => !tried.has(m)),
       { strictStrong, hasImages, instant }
@@ -455,9 +666,9 @@ async function callGroq({
     if (hasImages && ranked.length === 0) {
       groqVisionUnavailableUntil = Date.now() + 30 * 60 * 1000;
     }
-    for (const model of ranked.slice(0, 3)) {
+    for (const model of ranked.slice(0, 2)) {
       const res = await requestGroqModel(groqKey, model, parts, expectJson, reqOpts);
-      if (res.ok) return { ok: true, data: res.data, model: res.model };
+      if (res.ok) return { ok: true, data: res.data, model: res.model, usage: res.usage };
       errors.push(res.error);
     }
   }
@@ -466,24 +677,21 @@ async function callGroq({
 }
 
 // =============================================================================
-// GEMINI ENGINE (DỰ PHÒNG)
+// GEMINI DIRECT ENGINE (DỰ PHÒNG)
 // =============================================================================
 async function discoverGeminiModels(apiKey, forceRefresh = false) {
   const now = Date.now();
   if (!forceRefresh && cachedGeminiModels.models && now - cachedGeminiModels.at < 10 * 60 * 1000) {
     return cachedGeminiModels.models;
   }
-
   try {
     const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', {
       headers: { 'X-goog-api-key': apiKey },
     });
     if (!res.ok) return [];
     const data = await res.json().catch(() => ({}));
-
     const blockedPattern =
-      /embedding|imagen|image|veo|tts|audio|robotics|omni|live|computer-use|deep-research|aqa|bison|gecko|learnlm|nano|thinking-exp|gemini-2\.5-flash$|gemini-2\.0/i;
-
+      /embedding|imagen|image|veo|tts|audio|robotics|omni|live|computer-use|deep-research|aqa|bison|gecko|learnlm|nano/i;
     const allNames = (data.models || [])
       .filter(
         (m) =>
@@ -493,17 +701,8 @@ async function discoverGeminiModels(apiKey, forceRefresh = false) {
           !blockedPattern.test(m.name.replace(/^models\//, ''))
       )
       .map((m) => m.name.replace(/^models\//, ''));
-
-    const geminiLite = allNames.filter((n) => /^gemini/i.test(n) && /lite/i.test(n));
-    const geminiFlash = allNames.filter((n) => /^gemini/i.test(n) && /flash/i.test(n) && !/lite/i.test(n));
-    const gemmaBig = allNames
-      .filter((n) => /^gemma-3-(27b|12b)/i.test(n))
-      .sort((a, b) => (b.includes('27b') ? 1 : 0) - (a.includes('27b') ? 1 : 0));
-    const geminiOther = allNames.filter((n) => /^gemini/i.test(n) && !/flash/i.test(n));
-
-    const ordered = Array.from(new Set([...geminiLite, ...geminiFlash, ...gemmaBig, ...geminiOther]));
-    cachedGeminiModels = { models: ordered, at: now };
-    return ordered;
+    cachedGeminiModels = { models: allNames, at: now };
+    return allNames;
   } catch {
     return [];
   }
@@ -524,9 +723,7 @@ function openAIChatToGeminiBody(chatMessages, isGemma) {
       for (const item of m.content) {
         if (item.type === 'image_url' && item.image_url?.url) {
           const match = String(item.image_url.url).match(/^data:([^;]+);base64,(.+)$/);
-          if (match) {
-            parts.push({ inlineData: { mimeType: match[1], data: match[2] } });
-          }
+          if (match) parts.push({ inlineData: { mimeType: match[1], data: match[2] } });
         } else if (item.text) {
           parts.push({ text: item.text });
         }
@@ -534,9 +731,7 @@ function openAIChatToGeminiBody(chatMessages, isGemma) {
     } else if (typeof m.content === 'string' && m.content.trim()) {
       parts.push({ text: m.content });
     }
-    if (parts.length > 0) {
-      contents.push({ role, parts });
-    }
+    if (parts.length > 0) contents.push({ role, parts });
   }
 
   if (systemText) {
@@ -544,10 +739,7 @@ function openAIChatToGeminiBody(chatMessages, isGemma) {
       contents[0].parts.unshift({ text: `[SYSTEM INSTRUCTION]\n${systemText}\n\n` });
       return { contents };
     }
-    return {
-      systemInstruction: { parts: [{ text: systemText }] },
-      contents,
-    };
+    return { systemInstruction: { parts: [{ text: systemText }] }, contents };
   }
   return { contents };
 }
@@ -576,33 +768,22 @@ async function requestGeminiModel(apiKey, model, parts, expectJson, timeoutMs = 
   try {
     response = await fetch(url, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-goog-api-key': apiKey,
-      },
+      headers: { 'Content-Type': 'application/json', 'X-goog-api-key': apiKey },
       body: JSON.stringify(body),
       signal: controller.signal,
     });
   } catch (netErr) {
     clearTimeout(timer);
-    return {
-      ok: false,
-      status: 0,
-      error: `[${model}] Lỗi mạng/timeout: ${netErr.message}`,
-    };
+    return { ok: false, status: 0, error: `[${model}] Lỗi mạng/timeout: ${netErr.message}` };
   }
   clearTimeout(timer);
 
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const msg = data?.error?.message || `HTTP ${response.status}`;
-    if (response.status === 404) {
-      modelCooldown.set(model, Date.now() + 30 * 60 * 1000);
-    } else if (response.status === 429) {
-      modelCooldown.set(model, Date.now() + 5 * 60 * 1000);
-    } else if (response.status === 503) {
-      modelCooldown.set(model, Date.now() + 45 * 1000);
-    }
+    if (response.status === 404) modelCooldown.set(model, Date.now() + 30 * 60 * 1000);
+    else if (response.status === 429) modelCooldown.set(model, Date.now() + 5 * 60 * 1000);
+    else if (response.status === 503) modelCooldown.set(model, Date.now() + 45 * 1000);
     return { ok: false, status: response.status, error: `[${model}] (${response.status}): ${msg}` };
   }
 
@@ -610,36 +791,33 @@ async function requestGeminiModel(apiKey, model, parts, expectJson, timeoutMs = 
     ?.map((p) => p.text || '')
     .join('')
     .trim();
+  const usage = estimateUsageCost(`google/${model}`, {
+    prompt_tokens: data?.usageMetadata?.promptTokenCount || 0,
+    completion_tokens: data?.usageMetadata?.candidatesTokenCount || 0,
+    total_tokens: data?.usageMetadata?.totalTokenCount || 0,
+    cost: 0,
+  });
 
-  if (!text) {
-    return { ok: false, status: 200, error: `[${model}] Trả về nội dung trống.` };
-  }
-
-  if (!expectJson) {
-    return { ok: true, data: text, model };
-  }
-
+  if (!text) return { ok: false, status: 200, error: `[${model}] Trả về nội dung trống.` };
+  if (!expectJson) return { ok: true, data: text, model, usage };
   try {
-    return { ok: true, data: JSON.parse(cleanJsonString(text)), model };
+    return { ok: true, data: JSON.parse(cleanJsonString(text)), model, usage };
   } catch {
     return { ok: false, status: 200, error: `[${model}] JSON chưa chuẩn hoặc bị cắt.` };
   }
 }
 
-
 // =============================================================================
-// BỘ NHẬN DIỆN THÔNG MINH: CHỈ BẬT AI TRẢ PHÍ KHI BÀI CÓ TÍNH TOÁN / KẾ TOÁN / TÀI CHÍNH
-// (Tiết kiệm 70-80% chi phí — 5€ dùng thoải mái cả nửa năm đến 1 năm!)
+// BỘ NHẬN DIỆN THÔNG MINH: CHỈ BẬT MODEL SUY LUẬN CAO (PRO/o4-mini) KHI CẦN TOÁN/LUẬT KHÓ
 // =============================================================================
 function isMathOrAccountingContent(text = '', subjectHint = '') {
   const sub = String(subjectHint || '').toLowerCase();
   const body = String(text || '');
-  // Môn Kế toán (RW) hoặc Đầu tư & Tài chính (IuF) -> luôn ưu tiên AI Reasoning tính chuẩn tuyệt đối
   if (/\b(rw|rechnungswesen|iuf|investition|finanzierung|buchführung|kostenrechnung|kalkulation)\b/i.test(sub)) {
     return true;
   }
   const strongAccountingRe =
-    /\b(bilanz|guv|t-konto|t-konten|buchungssatz|buchungssätze|soll\s+an\s+haben|deckungsgrad|anlagendeckung|liquidität|cash\s*ratio|quick\s*ratio|rentabilität|deckungsbeitrag|break-even|gewinnrücklage|abschreibung|afa|umsatzsteuer|vorsteuer|ausländersteuer|§\s*50a|steuerabzug|solidaritätszuschlag|pauschalbesteuerung|bruttohonorar|nettohonorar|freigrenze|dreisatz|zinsrechnung|tilgung|bemessungsgrundlage|verwerterabgabe|bundeszuschuss|handelskalkulation|zuschlagskalkulation|preiselastizität|terminplanung|netzplan)\b/i;
+    /\b(bilanz|guv|t-konto|t-konten|buchungssatz|buchungssätze|soll\s+an\s+haben|deckungsgrad|anlagendeckung|liquidität|cash\s*ratio|quick\s*ratio|rentabilität|deckungsbeitrag|break-even|gewinnrücklage|abschreibung|afa|umsatzsteuer|vorsteuer|ausländersteuer|§\s*50a|steuerabzug|solidaritätszuschlag|pauschalbesteuerung|bruttohonorar|nettohonorar|freigrenze|dreisatz|zinsrechnung|tilgung|bemessungsgrundlage|verwerterabgabe|bundeszuschuss|handelskalkulation|zuschlagskalkulation|preiselastizität|terminplanung|netzplan|mvstättv|vstättv)\b/i;
   if (strongAccountingRe.test(body)) {
     return true;
   }
@@ -649,7 +827,7 @@ function isMathOrAccountingContent(text = '', subjectHint = '') {
 }
 
 // =============================================================================
-// PAID ENGINE 1: OPENAI (o4-mini / gpt-4.1-mini) — CHUẨN TOÁN & KẾ TOÁN IHK ĐỨC
+// PAID ENGINE DỰ PHÒNG: OPENAI & DEEPSEEK DIRECT
 // =============================================================================
 async function requestOpenAIModel(
   openaiKey,
@@ -660,7 +838,6 @@ async function requestOpenAIModel(
 ) {
   const url = 'https://api.openai.com/v1/chat/completions';
   const isReasoningModel = /^o[134]|^gpt-5/i.test(model);
-
   const messages =
     Array.isArray(chatMessages) && chatMessages.length > 0
       ? chatMessages
@@ -678,7 +855,6 @@ async function requestOpenAIModel(
       ...(useJsonFormat ? { response_format: { type: 'json_object' } } : {}),
     };
     if (isReasoningModel) {
-      // Reasoning tokens của o4-mini tính chung vào max_completion_tokens -> cộng dư 4500 token để không bị cắt JSON
       payload.max_completion_tokens = Math.min(16000, Math.max(maxTokens + 4500, 10000));
       payload.reasoning_effort = 'medium';
     } else {
@@ -694,10 +870,7 @@ async function requestOpenAIModel(
     try {
       const res = await fetch(url, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${openaiKey}`,
-        },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openaiKey}` },
         body: JSON.stringify(buildBody(useJsonFormat)),
         signal: controller.signal,
       });
@@ -711,35 +884,25 @@ async function requestOpenAIModel(
   };
 
   let { res, data, netErr } = await attempt(expectJson);
-  if (netErr) {
-    return { ok: false, error: `[OpenAI/${model}] Lỗi mạng/timeout: ${netErr.message}` };
-  }
-
+  if (netErr) return { ok: false, error: `[OpenAI/${model}] Lỗi mạng/timeout: ${netErr.message}` };
   if (!res.ok && res.status === 400 && expectJson && /json|response_format|reasoning_effort/i.test(data?.error?.message || '')) {
     const retry = await attempt(false);
-    if (retry.netErr) {
-      return { ok: false, error: `[OpenAI/${model}] Lỗi mạng/timeout: ${retry.netErr.message}` };
-    }
+    if (retry.netErr) return { ok: false, error: `[OpenAI/${model}] Lỗi mạng/timeout: ${retry.netErr.message}` };
     res = retry.res;
     data = retry.data;
   }
-
   if (!res.ok) {
     const msg = data?.error?.message || `HTTP ${res.status}`;
     if (res.status === 404) modelCooldown.set(`openai:${model}`, Date.now() + 30 * 60 * 1000);
     else if (res.status === 429) modelCooldown.set(`openai:${model}`, Date.now() + 2 * 60 * 1000);
-    else if (res.status === 401 || res.status === 402) modelCooldown.set(`openai:${model}`, Date.now() + 10 * 60 * 1000);
     return { ok: false, error: `[OpenAI/${model}] (${res.status}): ${msg}` };
   }
-
   const text = (data?.choices?.[0]?.message?.content || '').trim();
-  if (!text) {
-    return { ok: false, error: `[OpenAI/${model}] Trả về nội dung trống.` };
-  }
-  if (!expectJson) return { ok: true, data: text, model: `openai/${model}` };
-
+  const usage = estimateUsageCost(`openai/${model}`, data?.usage);
+  if (!text) return { ok: false, error: `[OpenAI/${model}] Trả về nội dung trống.` };
+  if (!expectJson) return { ok: true, data: text, model: `openai/${model}`, usage };
   try {
-    return { ok: true, data: JSON.parse(cleanJsonString(text)), model: `openai/${model}` };
+    return { ok: true, data: JSON.parse(cleanJsonString(text)), model: `openai/${model}`, usage };
   } catch {
     return { ok: false, error: `[OpenAI/${model}] JSON chưa chuẩn hoặc bị cắt.` };
   }
@@ -748,12 +911,11 @@ async function requestOpenAIModel(
 async function callOpenAI({ parts = [], chatMessages = null, expectJson = true, maxTokens = 8000, temperature = 0.2 }) {
   const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
   if (!openaiKey) return { ok: false, errors: [] };
-
   const now = Date.now();
-  const ready = OPENAI_REASONING_MODELS.filter((m) => (modelCooldown.get(`openai:${m}`) || 0) <= now);
-  const cooling = OPENAI_REASONING_MODELS.filter((m) => (modelCooldown.get(`openai:${m}`) || 0) > now);
-  const order = [...ready, ...cooling];
-
+  const order = [
+    ...OPENAI_REASONING_MODELS.filter((m) => (modelCooldown.get(`openai:${m}`) || 0) <= now),
+    ...OPENAI_REASONING_MODELS.filter((m) => (modelCooldown.get(`openai:${m}`) || 0) > now),
+  ];
   const errors = [];
   for (const model of order) {
     const res = await requestOpenAIModel(openaiKey, model, parts, expectJson, {
@@ -762,31 +924,21 @@ async function callOpenAI({ parts = [], chatMessages = null, expectJson = true, 
       temperature: temperature !== null ? temperature : 0.2,
       chatMessages,
     });
-    if (res.ok) return { ok: true, data: res.data, model: res.model };
+    if (res.ok) return { ok: true, data: res.data, model: res.model, usage: res.usage };
     errors.push(res.error);
   }
   return { ok: false, errors };
 }
 
-// =============================================================================
-// PAID ENGINE 2 (TÙY CHỌN): DEEPSEEK (deepseek-reasoner / deepseek-chat)
-// =============================================================================
 function flattenChatForDeepSeek(messages) {
-  // DeepSeek chỉ nhận text thuần (không nhận image_url) và tránh 2 tin cùng role liên tiếp
   const out = [];
   for (const m of messages) {
-    let text = '';
-    if (Array.isArray(m.content)) {
-      text = m.content.map((c) => (c.type === 'text' ? c.text || '' : '[Ảnh đính kèm]')).join('\n').trim();
-    } else {
-      text = String(m.content || '').trim();
-    }
+    const text = Array.isArray(m.content)
+      ? m.content.map((c) => (c.type === 'text' ? c.text || '' : '[Ảnh đính kèm]')).join('\n').trim()
+      : String(m.content || '').trim();
     if (!text) continue;
-    if (out.length > 0 && out[out.length - 1].role === m.role) {
-      out[out.length - 1].content += `\n\n${text}`;
-    } else {
-      out.push({ role: m.role, content: text });
-    }
+    if (out.length > 0 && out[out.length - 1].role === m.role) out[out.length - 1].content += `\n\n${text}`;
+    else out.push({ role: m.role, content: text });
   }
   return out;
 }
@@ -800,7 +952,6 @@ async function requestDeepSeekModel(
 ) {
   const url = 'https://api.deepseek.com/chat/completions';
   const isReasoner = /reasoner/i.test(model);
-
   const rawMessages =
     Array.isArray(chatMessages) && chatMessages.length > 0
       ? chatMessages
@@ -810,26 +961,20 @@ async function requestDeepSeekModel(
             : []),
           { role: 'user', content: parts.map((p) => p.text || '').join('\n\n') },
         ];
-
   const messages = flattenChatForDeepSeek(rawMessages);
-
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const body = {
-      model,
-      messages,
-      max_tokens: Math.min(8000, maxTokens),
-      ...(!isReasoner ? { temperature } : {}),
-      ...(expectJson && !isReasoner ? { response_format: { type: 'json_object' } } : {}),
-    };
     const res = await fetch(url, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${dsKey}`,
-      },
-      body: JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${dsKey}` },
+      body: JSON.stringify({
+        model,
+        messages,
+        max_tokens: Math.min(8000, maxTokens),
+        ...(!isReasoner ? { temperature } : {}),
+        ...(expectJson && !isReasoner ? { response_format: { type: 'json_object' } } : {}),
+      }),
       signal: controller.signal,
     });
     clearTimeout(timer);
@@ -840,10 +985,11 @@ async function requestDeepSeekModel(
       return { ok: false, error: `[DeepSeek/${model}] (${res.status}): ${msg}` };
     }
     const text = (data?.choices?.[0]?.message?.content || '').trim();
+    const usage = estimateUsageCost(`deepseek/${model}`, data?.usage);
     if (!text) return { ok: false, error: `[DeepSeek/${model}] Trả về nội dung trống.` };
-    if (!expectJson) return { ok: true, data: text, model: `deepseek/${model}` };
+    if (!expectJson) return { ok: true, data: text, model: `deepseek/${model}`, usage };
     try {
-      return { ok: true, data: JSON.parse(cleanJsonString(text)), model: `deepseek/${model}` };
+      return { ok: true, data: JSON.parse(cleanJsonString(text)), model: `deepseek/${model}`, usage };
     } catch {
       return { ok: false, error: `[DeepSeek/${model}] JSON chưa chuẩn hoặc bị cắt.` };
     }
@@ -856,21 +1002,17 @@ async function requestDeepSeekModel(
 async function callDeepSeek({ parts = [], chatMessages = null, expectJson = true, maxTokens = 8000, temperature = 0.2 }) {
   const dsKey = (process.env.DEEPSEEK_API_KEY || '').trim();
   if (!dsKey) return { ok: false, errors: [] };
-
-  const hasImagesInParts = Array.isArray(parts) && parts.some((p) => p.inlineData?.data);
-  const hasImagesInChat =
-    Array.isArray(chatMessages) &&
-    chatMessages.some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === 'image_url'));
-  if (hasImagesInParts || hasImagesInChat) {
-    // DeepSeek text API không hỗ trợ đọc ảnh trực tiếp -> nhường OpenAI hoặc Groq Vision
-    return { ok: false, errors: [] };
-  }
+  const hasImages =
+    (Array.isArray(parts) && parts.some((p) => p.inlineData?.data)) ||
+    (Array.isArray(chatMessages) &&
+      chatMessages.some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === 'image_url')));
+  if (hasImages) return { ok: false, errors: [] };
 
   const now = Date.now();
-  const ready = DEEPSEEK_REASONING_MODELS.filter((m) => (modelCooldown.get(`ds:${m}`) || 0) <= now);
-  const cooling = DEEPSEEK_REASONING_MODELS.filter((m) => (modelCooldown.get(`ds:${m}`) || 0) > now);
-  const order = [...ready, ...cooling];
-
+  const order = [
+    ...DEEPSEEK_REASONING_MODELS.filter((m) => (modelCooldown.get(`ds:${m}`) || 0) <= now),
+    ...DEEPSEEK_REASONING_MODELS.filter((m) => (modelCooldown.get(`ds:${m}`) || 0) > now),
+  ];
   const errors = [];
   for (const model of order) {
     const res = await requestDeepSeekModel(dsKey, model, parts, expectJson, {
@@ -879,91 +1021,91 @@ async function callDeepSeek({ parts = [], chatMessages = null, expectJson = true
       temperature: temperature !== null ? temperature : 0.2,
       chatMessages,
     });
-    if (res.ok) return { ok: true, data: res.data, model: res.model };
+    if (res.ok) return { ok: true, data: res.data, model: res.model, usage: res.usage };
     errors.push(res.error);
   }
   return { ok: false, errors };
 }
 
-function attachModelMeta(data, modelName) {
+function attachModelMeta(data, modelName, usage = null) {
   if (data && typeof data === 'object' && !Array.isArray(data)) {
-    return { ...data, _model: modelName || '' };
+    return { ...data, _model: modelName || '', ...(usage ? { _usage: usage } : {}) };
   }
   return data;
 }
 
+// =============================================================================
+// BỘ ĐIỀU PHỐI TRUNG TÂM: OPENROUTER (#1) -> OPENAI/DEEPSEEK -> GEMINI -> GROQ
+// =============================================================================
 async function callGeminiWithMeta({
   parts = [],
   chatMessages = null,
   expectJson = true,
   preferReasoning = false,
   strictStrong = false,
+  fastPack = false,
   instant = false,
-  maxTokens = 8000,
+  maxTokens = 10000,
   temperature = null,
 }) {
+  const orKey = (process.env.OPENROUTER_API_KEY || '').trim();
   const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
   const dsKey = (process.env.DEEPSEEK_API_KEY || '').trim();
   const groqKey = (process.env.GROQ_API_KEY || '').trim();
   const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
   const errorLog = [];
 
-  if (!openaiKey && !dsKey && !groqKey && !geminiKey) {
-    throw new Error('Thiếu API Key trên Vercel (cần ít nhất GROQ_API_KEY, OPENAI_API_KEY hoặc DEEPSEEK_API_KEY).');
+  if (!orKey && !openaiKey && !dsKey && !groqKey && !geminiKey) {
+    throw new Error('Thiếu API Key trên Vercel. Hãy thêm OPENROUTER_API_KEY (khuyên dùng) hoặc GROQ_API_KEY / GEMINI_API_KEY.');
   }
 
-  // 0. NẾU ĐÃ GẮN KEY TRẢ PHÍ (OpenAI/DeepSeek) VÀ LÀ TÁC VỤ KHÓ -> CHẠY THẲNG REASONING!
-  if (preferReasoning && !instant) {
-    if (openaiKey) {
-      const oaiRes = await callOpenAI({ parts, chatMessages, expectJson, maxTokens, temperature });
-      if (oaiRes.ok) return { data: oaiRes.data, model: oaiRes.model };
-      errorLog.push(...oaiRes.errors);
-    }
-    if (dsKey) {
-      const dsRes = await callDeepSeek({ parts, chatMessages, expectJson, maxTokens, temperature });
-      if (dsRes.ok) return { data: dsRes.data, model: dsRes.model };
-      errorLog.push(...dsRes.errors);
-    }
-  }
-
-  // 1. Groq MIỄN PHÍ (Khi strictStrong = true: KHÓA CỨNG chỉ chạy Llama 3.3 70B, không tụt xuống 17B/8B!)
-  if (groqKey) {
-    const groqRes = await callGroq({
+  // 0. ƯU TIÊN TUYỆT ĐỐI: OPENROUTER (1 Key duy nhất, ngữ cảnh 1M token, phân tầng giá rẻ -> Pro chuẩn xác)
+  if (orKey) {
+    const orRes = await callOpenRouter({
       parts,
       chatMessages,
       expectJson,
       preferReasoning,
       strictStrong,
+      fastPack,
       instant,
       maxTokens,
       temperature,
     });
-    if (groqRes.ok) return { data: groqRes.data, model: groqRes.model };
-    errorLog.push(...groqRes.errors);
+    if (orRes.ok) {
+      return { data: orRes.data, model: orRes.model, usage: orRes.usage };
+    }
+    if (orRes.outOfCredits) {
+      const creditErr = new Error(
+        `Tài khoản OpenRouter đã hết số dư (402). Nạp thêm credit trên openrouter.ai để chạy tiếp! Chi tiết: ${orRes.errors[0] || ''}`
+      );
+      creditErr.statusCode = 402;
+      throw creditErr;
+    }
+    errorLog.push(...orRes.errors);
   }
 
-  // 2. Nếu Groq quá tải tạm thời & có gắn OpenAI/DeepSeek -> dùng làm phao cứu sinh chất lượng cao
-  if (!instant && !preferReasoning) {
+  // 1. Direct OpenAI / DeepSeek nếu có cấu hình riêng
+  if (preferReasoning && !instant) {
     if (openaiKey) {
       const oaiRes = await callOpenAI({ parts, chatMessages, expectJson, maxTokens, temperature });
-      if (oaiRes.ok) return { data: oaiRes.data, model: oaiRes.model };
+      if (oaiRes.ok) return { data: oaiRes.data, model: oaiRes.model, usage: oaiRes.usage };
       errorLog.push(...oaiRes.errors);
     }
     if (dsKey) {
       const dsRes = await callDeepSeek({ parts, chatMessages, expectJson, maxTokens, temperature });
-      if (dsRes.ok) return { data: dsRes.data, model: dsRes.model };
+      if (dsRes.ok) return { data: dsRes.data, model: dsRes.model, usage: dsRes.usage };
       errorLog.push(...dsRes.errors);
     }
   }
 
-  // 3. Dự phòng thông minh sang Gemini (Bản Vision nhanh cho ảnh, bản Full Flash/Pro cho chữ — tổng thời gian luôn < 48s để KHÔNG BAO GIỜ dính HTTP 504!)
-  if (geminiKey) {
-    const hasImagesInParts = Array.isArray(parts) && parts.some((p) => p.inlineData?.data);
-    const hasImagesInChat =
-      Array.isArray(chatMessages) &&
-      chatMessages.some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === 'image_url'));
-    const hasImages = hasImagesInParts || hasImagesInChat;
+  // 2. Gemini Direct (ưu tiên trước Groq cho ảnh & bài dài vì Gemini không bị kẹt 8K TPM!)
+  const hasImages =
+    (Array.isArray(parts) && parts.some((p) => p.inlineData?.data)) ||
+    (Array.isArray(chatMessages) &&
+      chatMessages.some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === 'image_url')));
 
+  if (geminiKey) {
     const useStrongGemini = strictStrong || preferReasoning;
     const preferred = hasImages
       ? GEMINI_VISION_MODELS
@@ -971,59 +1113,70 @@ async function callGeminiWithMeta({
       ? GEMINI_REASONING_MODELS
       : GEMINI_LITE_MODELS;
     const now = Date.now();
-    const readyNow = preferred.filter((m) => (modelCooldown.get(m) || 0) <= now);
-    const coolingDown = preferred.filter((m) => (modelCooldown.get(m) || 0) > now);
-    const orderedToTry = [...readyNow, ...coolingDown];
-
+    const orderedToTry = [
+      ...preferred.filter((m) => (modelCooldown.get(m) || 0) <= now),
+      ...preferred.filter((m) => (modelCooldown.get(m) || 0) > now),
+    ];
     const gemTemp = temperature !== null ? temperature : instant ? 0.1 : useStrongGemini ? 0.1 : 0.25;
     const deadline = Date.now() + (instant ? 15000 : 46000);
-    const maxTries = instant ? 2 : hasImages ? 3 : 4;
-
-    for (const model of orderedToTry.slice(0, maxTries)) {
+    for (const model of orderedToTry.slice(0, instant ? 2 : 3)) {
       const remaining = deadline - Date.now();
       if (remaining < 4500) break;
-      const perAttemptMs = instant
-        ? Math.min(10000, remaining)
-        : hasImages
-        ? Math.min(20000, remaining)
-        : Math.min(26000, remaining);
-
       const res = await requestGeminiModel(
         geminiKey,
         model,
         parts,
         expectJson,
-        perAttemptMs,
+        Math.min(hasImages ? 22000 : 28000, remaining),
         chatMessages,
         gemTemp
       );
-      if (res.ok) return { data: res.data, model: `gemini/${res.model}` };
+      if (res.ok) return { data: res.data, model: `gemini/${res.model}`, usage: res.usage };
       errorLog.push(res.error);
     }
   }
 
-  // 4. Nếu không có Gemini dự phòng (hoặc tất cả model mạnh đều đang chạm 429) -> báo lỗi rõ ràng, KHÔNG hạ xuống bản yếu!
-  if (strictStrong) {
-    const detail = errorLog.slice(0, 3).join(' | ');
-    const isRateLimit = /429|rate.?limit|tokens per|requests per/i.test(detail);
-    const lockErr = new Error(
-      isRateLimit
-        ? `Các model mạnh tạm chạm giới hạn tốc độ (429) — ĐÃ KHÓA không hạ xuống model yếu (flash-lite/8B). Chi tiết: ${detail}`
-        : `Không gọi được model mạnh (Groq/Gemini Pro/Flash). Chi tiết: ${detail}`
-    );
-    if (isRateLimit) lockErr.statusCode = 429;
-    throw lockErr;
+  // 3. Groq dự phòng cuối cùng (chú ý giới hạn 8K TPM trên gói Free!)
+  if (groqKey) {
+    const groqRes = await callGroq({
+      parts,
+      chatMessages,
+      expectJson,
+      strictStrong,
+      instant,
+      maxTokens: Math.min(maxTokens, 8000),
+      temperature,
+    });
+    if (groqRes.ok) return { data: groqRes.data, model: groqRes.model, usage: groqRes.usage };
+    errorLog.push(...groqRes.errors);
   }
 
-  throw new Error(`Không gọi được AI. Chi tiết: ${errorLog.slice(0, 3).join(' | ')}`);
+  // Phân loại lỗi CHÍNH XÁC: tuyệt đối KHÔNG gắn nhầm 413 (Request Too Large) thành 429!
+  const detail = errorLog.slice(0, 3).join(' | ');
+  const isTooLarge = /\(413\)|request too large|context_length_exceeded/i.test(detail);
+  const isOutOfCredits = /\(402\)|insufficient credits/i.test(detail);
+  const isRateLimit = !isTooLarge && !isOutOfCredits && /\(429\)|rate.?limit|too many requests|requests per/i.test(detail);
+
+  const err = new Error(
+    isTooLarge
+      ? `Gói tin vượt quá trần token của Groq Free (413 Request Too Large). Hãy thêm OPENROUTER_API_KEY trên Vercel để mở khóa 1.000.000 token không bao giờ lỗi 413! Chi tiết: ${detail}`
+      : isOutOfCredits
+      ? `Tài khoản AI trả phí tạm hết số dư (402). Chi tiết: ${detail}`
+      : isRateLimit
+      ? `AI đang chạm giới hạn tốc độ tạm thời (429). Chi tiết: ${detail}`
+      : `Không gọi được AI. Chi tiết: ${detail}`
+  );
+  if (isTooLarge) err.statusCode = 413;
+  else if (isOutOfCredits) err.statusCode = 402;
+  else if (isRateLimit) err.statusCode = 429;
+  throw err;
 }
 
 async function callGemini(opts) {
-  const { data, model } = await callGeminiWithMeta(opts);
-  return attachModelMeta(data, model);
+  const { data, model, usage } = await callGeminiWithMeta(opts);
+  return attachModelMeta(data, model, usage);
 }
 
-// Dự phòng siêu tốc (Google Translate miễn phí) khi Groq/Gemini bị quá tải 429 lúc tra từ
 async function fallbackQuickTranslate(text, sl = 'de', tl = 'vi') {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
@@ -1044,8 +1197,9 @@ async function fallbackQuickTranslate(text, sl = 'de', tl = 'vi') {
 export default async function handler(req, res) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
 
-  // Health-check: mở https://lernplan-2028.vercel.app/api/gemini để kiểm tra cả AI Miễn phí (Groq) lẫn AI Trả phí (OpenAI/DeepSeek)
+  // Health-check: mở https://lernplan-2028.vercel.app/api/gemini để kiểm tra OpenRouter + số dư credit!
   if (req.method === 'GET') {
+    const orKey = (process.env.OPENROUTER_API_KEY || '').trim();
     const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
     const dsKey = (process.env.DEEPSEEK_API_KEY || '').trim();
     const groqKey = (process.env.GROQ_API_KEY || '').trim();
@@ -1053,18 +1207,59 @@ export default async function handler(req, res) {
     const t0 = Date.now();
     const report = {
       ok: false,
-      strictQualityLock: true,
-      activeStrongEngine: null,
-      activeFreeEngine: null,
-      activePaidReasoningEngine: null,
-      latencyMs: null,
+      version: 'v26-openrouter-3phase',
+      activeEngine: null,
+      openrouterConfigured: Boolean(orKey),
       openaiConfigured: Boolean(openaiKey),
       deepseekConfigured: Boolean(dsKey),
       groqConfigured: Boolean(groqKey),
       geminiConfigured: Boolean(geminiKey),
+      latencyMs: null,
     };
 
-    if (groqKey) {
+    if (orKey) {
+      let credits = null;
+      try {
+        const crRes = await fetch('https://openrouter.ai/api/v1/credits', {
+          headers: { Authorization: `Bearer ${orKey}` },
+        });
+        if (crRes.ok) {
+          const crJson = await crRes.json().catch(() => ({}));
+          const total = Number(crJson?.data?.total_credits ?? 0);
+          const used = Number(crJson?.data?.total_usage ?? 0);
+          credits = {
+            total_usd: Number(total.toFixed(4)),
+            used_usd: Number(used.toFixed(4)),
+            remaining_usd: Number((total - used).toFixed(4)),
+          };
+        }
+      } catch {
+        // ignore
+      }
+      const probe = await requestOpenRouterModel(orKey, OPENROUTER_FAST_MODELS[0], [{ text: 'Reply OK' }], false, {
+        timeoutMs: 12000,
+        maxTokens: 12,
+        temperature: 0,
+      });
+      report.latencyMs = Date.now() - t0;
+      report.openrouter = probe.ok
+        ? {
+            ok: true,
+            visionModel: OPENROUTER_VISION_MODELS[0],
+            strongModel: OPENROUTER_STRONG_MODELS[0],
+            reasoningModel: OPENROUTER_REASONING_MODELS[0],
+            fastPackModel: OPENROUTER_FAST_MODELS[0],
+            credits,
+            reply: probe.data,
+          }
+        : { ok: false, credits, error: probe.error };
+      if (probe.ok) {
+        report.ok = true;
+        report.activeEngine = `openrouter (${OPENROUTER_STRONG_MODELS[0]} / ${OPENROUTER_REASONING_MODELS[0]})`;
+      }
+    }
+
+    if (!report.ok && groqKey) {
       const liveGroqModels = await discoverGroqModels(groqKey, true);
       const groqRes = await callGroq({ parts: [{ text: 'Reply OK' }], expectJson: false, strictStrong: true });
       report.latencyMs = Date.now() - t0;
@@ -1073,59 +1268,18 @@ export default async function handler(req, res) {
         : { ok: false, errors: groqRes.errors, availableGroqModels: liveGroqModels };
       if (groqRes.ok) {
         report.ok = true;
-        report.activeStrongEngine = groqRes.model;
-        report.activeFreeEngine = groqRes.model;
+        report.activeEngine = groqRes.model;
       }
     }
 
-    if (openaiKey) {
-      // Probe nhẹ bằng gpt-4.1-mini (~5 tokens, gần như 0.000002€) để xác nhận key sống & còn tiền
-      const oaiProbe = await requestOpenAIModel(openaiKey, 'gpt-4.1-mini', [{ text: 'Reply OK' }], false, {
-        timeoutMs: 12000,
-        maxTokens: 10,
-        temperature: 0,
-      });
-      report.openai = oaiProbe.ok
-        ? { ok: true, reasoningModel: 'openai/o4-mini', fallbackModel: 'openai/gpt-4.1-mini', reply: oaiProbe.data }
-        : { ok: false, error: oaiProbe.error };
-      if (oaiProbe.ok) {
+    if (!report.ok && geminiKey) {
+      const probe = await requestGeminiModel(geminiKey, GEMINI_REASONING_MODELS[1], [{ text: 'Reply OK' }], false, 14000, null, 0.1);
+      report.latencyMs = Date.now() - t0;
+      report.gemini = { ok: probe.ok, model: GEMINI_REASONING_MODELS[1], reply: probe.ok ? probe.data : probe.error };
+      if (probe.ok) {
         report.ok = true;
-        report.activePaidReasoningEngine = 'openai/o4-mini (fallback gpt-4.1-mini)';
+        report.activeEngine = `gemini/${GEMINI_REASONING_MODELS[1]}`;
       }
-    }
-
-    if (dsKey) {
-      const dsProbe = await requestDeepSeekModel(dsKey, 'deepseek-chat', [{ text: 'Reply OK' }], false, {
-        timeoutMs: 12000,
-        maxTokens: 10,
-        temperature: 0,
-      });
-      report.deepseek = dsProbe.ok
-        ? { ok: true, reasoningModel: 'deepseek/deepseek-reasoner', fallbackModel: 'deepseek/deepseek-chat', reply: dsProbe.data }
-        : { ok: false, error: dsProbe.error };
-      if (dsProbe.ok) {
-        report.ok = true;
-        if (!report.activePaidReasoningEngine) {
-          report.activePaidReasoningEngine = 'deepseek/deepseek-reasoner (fallback deepseek-chat)';
-        }
-      }
-    }
-
-    if (geminiKey && !report.activeStrongEngine) {
-      const discovered = await discoverGeminiModels(geminiKey, true);
-      const probes = [];
-      for (const model of GEMINI_REASONING_MODELS) {
-        const probe = await requestGeminiModel(geminiKey, model, [{ text: 'Reply OK' }], false, 14000, null, 0.1);
-        probes.push({ model, ok: probe.ok, reply: probe.ok ? probe.data : probe.error });
-        if (probe.ok) {
-          report.ok = true;
-          report.activeStrongEngine = `gemini/${model}`;
-          if (!report.activeFreeEngine) report.activeFreeEngine = `gemini/${model}`;
-          report.latencyMs = Date.now() - t0;
-          break;
-        }
-      }
-      report.gemini = { strongProbes: probes, availableTextModels: discovered };
     }
 
     return res.status(200).json(report);
@@ -1165,7 +1319,7 @@ export default async function handler(req, res) {
     }
 
     // =========================================================================
-    // ACTION -1: OCR TỪNG TRANG PDF / ẢNH CHỤP BẢNG + CHỮ VIẾT TAY ĐÈ LÊN (CHUẨN RECHNUNGSWESEN)
+    // PHA 1: OCR THUẦN NGUYÊN VĂN TỪNG TRANG (CHUẨN RECHNUNGSWESEN / LUẬT / CHỮ VIẾT TAY)
     // =========================================================================
     if (action === 'ocr_pdf_page') {
       const { pageNum = 1, image = null, existingText = '' } = payload || {};
@@ -1173,35 +1327,36 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'Thiếu dữ liệu ảnh trang PDF để đọc OCR.' });
       }
 
-      const prompt = `Du bist ein hochpräzises OCR-System für deutsche Berufsschul-Unterlagen (Veranstaltungskaufmann IHK — inkl. Rechnungswesen, Kalkulation, Recht, BWL/VWL, KSK).
+      const prompt = `Du bist ein hochpräzises OCR-System für deutsche Berufsschul-Unterlagen (Veranstaltungskaufmann IHK — inkl. Rechnungswesen, Kalkulation, Recht, BWL/VWL, KSK, MVStättV).
 Lies diese EINE Seite (Seite ${pageNum}) VOLLSTÄNDIG, WORTGETREU und LÜCKENLOS aus!
 
 STRENGE REGELN:
-1. NICHTS KÜRZEN UND NICHTS ÜBERSPRINGEN:
-   - Lies JEDE Überschrift, JEDEN Theorie-Absatz, JEDE Aufzählung (z. B. "Was gehört dazu / Was gehört NICHT dazu"), JEDE Situation, JEDE einzelne Aufgabe (Aufgabe 1, 2, 3, 4, 5, 6, 7...) und JEDES Formular/Schaubild komplett ab!
-   - Lies SOWOHL gedruckten Text ALS AUCH alle darüber oder an den Rand geschriebenen handschriftlichen Notizen (blaue/rote/lila Tinte) aus und kennzeichne Handschrift klar mit [Handschrift: ...].
-2. ZAHLEN, DATEN, ZEITSTRAHLEN & RECHNUNGSWESEN:
-   - Übernimm JEDE Zahl, JEDES Datum (z. B. 01.04.–31.03., 31. März, 300.000,00 €, 4,1%, 950,00 €/mtl.) und JEDEN Paragraphen (§ 25 KSVG, § 28p SGB IV...) EXAKT ohne Rundung oder Veränderung!
-   - Bei Zeitstrahlen/Diagrammen/T-Konten/Bilanz/GuV: beschreibe alle Zeiträume, Pfeile, Soll/Haben-Einträge und Summen präzise.
-3. WEGLASSEN (MÜLL-FILTER): Ignoriere rein dekorative Kopfzeilen wie Schullogos ("Staatliche Berufsschule..."), leere "Datum: ___"-Linien, OneNote-Export-Zeitstempel ("Mittwoch, 13. November 2024 16:37") und Dateinamen-Kopfzeilen. Nutze KEINE HTML-Tags wie <u> oder <br>.
+1. NICHTS KÜRZEN, NICHTS ZUSAMMENFASSEN UND NICHTS KOMMENTIEREN:
+   - Lies JEDE Überschrift, JEDEN Theorie-Absatz, JEDE Aufzählung, JEDE Situation, JEDE einzelne Aufgabe (Aufgabe 1, 2, 3...) und JEDES Formular/Schaubild komplett wortgetreu ab!
+   - Lies SOWOHL gedruckten Text ALS AUCH alle darüber/daneben geschriebenen handschriftlichen Notizen (blaue/rote/lila Tinte) aus und kennzeichne Handschrift klar mit [Handschrift: ...].
+   - Ist eine einzelne Zahl/Stelle wirklich unleserlich, markiere sie exakt als [UNLESERLICH] statt zu raten!
+2. ZAHLEN, TABELLEN, ZEITSTRAHLEN & RECHNUNGSWESEN:
+   - Übernimm JEDE Zahl, JEDES Datum und JEDEN Paragraphen (§ 25 KSVG, § 50a EStG, § 7 MVStättV...) EXAKT ohne Rundung!
+   - Gib Tabellen sauber als Markdown-Tabellen wieder; beschreibe Zeitstrahlen, T-Konten, Bilanz/GuV und Pfeile präzise.
+3. WEGLASSEN (MÜLL-FILTER): Ignoriere rein dekorative Kopfzeilen wie Schullogos ("Staatliche Berufsschule..."), leere "Datum: ___"-Linien, OneNote-Export-Zeitstempel und rohe Dateinamen. Nutze KEINE HTML-Tags.
 4. Wenn die Seite wirklich KOMPLETT leer ist (nur leeres Karopapier ohne Aufgabe/Text), antworte exakt mit: [[EMPTY_PAGE]]
 5. Antworte NUR mit dem sauber strukturierten deutschen Originaltext (kein JSON, keine Einleitung).${
         existingText?.trim()
-          ? `\n\nBereits maschinell erkannter Teiltext (bitte VOLLSTÄNDIG erhalten und um alle fehlenden Bild-, Tabellen-, Zeitstrahl-, Formular- & Handschrift-Teile ergänzen):\n${existingText.trim().slice(0, 2600)}`
+          ? `\n\nBereits maschinell erkannter Teiltext (VOLLSTÄNDIG erhalten und um alle fehlenden Bild-, Tabellen-, Formular- & Handschrift-Teile ergänzen):\n${existingText.trim().slice(0, 3200)}`
           : ''
       }`;
 
       const parts = [
         { text: prompt },
-        {
-          inlineData: {
-            mimeType: image.mimeType || 'image/jpeg',
-            data: image.base64,
-          },
-        },
+        { inlineData: { mimeType: image.mimeType || 'image/jpeg', data: image.base64 } },
       ];
 
-      const text = await callGemini({ parts, expectJson: false, maxTokens: 4000 });
+      const { data: text, model, usage } = await callGeminiWithMeta({
+        parts,
+        expectJson: false,
+        maxTokens: 4500,
+        temperature: 0.05,
+      });
       const cleanedText = String(text || '').trim();
       const isEmpty = cleanedText === '[[EMPTY_PAGE]]' || cleanedText.length < 10;
       return res.status(200).json({
@@ -1209,12 +1364,14 @@ STRENGE REGELN:
           pageNum,
           text: isEmpty ? '' : cleanedText,
           isEmpty,
+          _model: model || '',
+          _usage: usage || null,
         },
       });
     }
 
     // =========================================================================
-    // ACTION 0: TỰ ĐỘNG LỌC TRANG NHÁP & GOM CHỦ ĐỀ TỪ TOÀN BỘ NỘI DUNG ĐÃ ĐỌC OCR
+    // ACTION 0: LỌC TRANG NHÁP & GOM CHỦ ĐỀ (GIỮ LIỀN MẠCH TOÀN BÀI)
     // =========================================================================
     if (action === 'filter_pdf_pages') {
       const { fileName = 'OneNote.pdf', pages = [], existingSubjects = [], targetSubjectName = '' } = payload || {};
@@ -1234,7 +1391,7 @@ STRENGE REGELN:
             return `[Trang ${p.pageNum}] (TRANG TRẮNG HOÀN TOÀN):\n(Trang giấy trắng hoàn toàn, không có chữ hay hình)`;
           }
           if (!textBody) {
-            return `[Trang ${p.pageNum}] (TRANG CÓ NỘI DUNG / HÌNH ẢNH — OCR TẠM LỖI, BẮT BUỘC GIỮ LẠI TRONG "groups"!):\n(Trang này có nhiều mực/chữ in/sơ đồ thực tế, chỉ do OCR vừa bị nghẽn mạng tạm thời nên chưa đọc ra chữ. TUYỆT ĐỐI KHÔNG ĐƯỢC GỌI LÀ TRANG TRỐNG và KHÔNG ĐƯỢC ĐƯA VÀO "skipped_pages" — hãy gộp chung trang này vào nhóm bài học liền kề theo đúng thứ tự trang!)`;
+            return `[Trang ${p.pageNum}] (TRANG CÓ NỘI DUNG / HÌNH ẢNH — OCR TẠM LỖI, BẮT BUỘC GIỮ LẠI TRONG "groups"!):\n(Trang có chữ/sơ đồ thực tế, gộp chung vào nhóm bài học liền kề theo đúng thứ tự trang!)`;
           }
           return `[Trang ${p.pageNum}] (${p.charCount || textBody.length} ký tự):\n${textBody.slice(0, 1400)}`;
         })
@@ -1244,35 +1401,19 @@ STRENGE REGELN:
 Ein Azubi hat Seiten aus OneNote als PDF ("${fileName}", ${pages.length} Seiten) exportiert. Alle Seiten wurden bereits per OCR vollständig ausgelesen.
 
 DEINE AUFGABE — SORTIERE JEDE SEITE (1 bis ${pages.length}) PRÄZISE:
-1. IMMER BEHALTEN (in "groups"):
-   - Jede Seite mit Theorie, Definitionen, Gesetzen (§ BGB, KSVG, VStättV, UrhG, GEMA...), Schemata, Tabellen, Formularen, Diagrammen.
-   - EXTREM WICHTIG: Jede Seite mit PRAXISFÄLLEN, SITUATIONEN, RECHENAUFGABEN, BUCHUNGSSÄTZEN, T-KONTEN, BILANZ/GuV oder HANDSCHRIFTLICHEN LEHRER-LÖSUNGEN!
-2. NUR AUSSORTIEREN (in "skipped_pages"):
-   - AUSSCHLIESSLICH Seiten, die explizit als "TRANG TRẮNG HOÀN TOÀN" markiert sind!
-   - WICHTIG: Seiten mit dem Hinweis "TRANG CÓ NỘI DUNG / HÌNH ẢNH — OCR TẠM LỖI" enthalten ECHTEN Lernstoff und MÜSSEN IMMER in "groups" (am besten zusammen mit den Nachbarseiten derselben Lektion) behalten werden!
-   - Reine Organisations-/Terminnotizen (Pausen, "Hausaufgabe bis Montag", Sitzordnung ohne Fachstoff).
+1. IMMER BEHALTEN (in "groups"): Jede Seite mit Theorie, Gesetzen, Tabellen, Formularen, Praxisfällen, Situationen, Rechenaufgaben, Buchungssätzen, T-Konten, Bilanz/GuV oder Handschrift-Lösungen.
+2. NUR AUSSORTIEREN (in "skipped_pages"): AUSSCHLIESSLICH Seiten mit "TRANG TRẮNG HOÀN TOÀN" oder reine Termin-/Pausennotizen ohne Fachstoff.
 3. OBERSTE GRUPPIERUNGSREGEL — ZUSAMMENGEHÖRIGE SEITEN NIEMALS AUSEINANDERREISSEN!
-   - **PFLICHT-ZUSAMMENFASSUNG (1 PAKET):** Wenn mehrere Seiten (z. B. Seite 1–6) **DIESELBE Situation / Fallbeschreibung**, **DENSELBEN Gesetzestext** (z. B. § 50a EStG) oder die klassische Arbeitsblatt-Folge *Theorie/Situation (Seite 1) → Arbeitsaufträge/Aufgaben (Seite 2) → Vertiefung/Annahme/Reisekosten/Lösung (Seite 3–5)* bilden -> **PACK SIE IMMER GEMEINSAM IN EIN EINZIGES PAKET (bis zu 8 Seiten pro Paket)!**
-   - **WARUM:** Wenn du Seite 2 (Aufgaben) von Seite 1 (Situation mit Zahlen & Gesetzestext) trennst, fehlen beim Lösen die Zahlen (z. B. 20.000 €) und der Gesetzestext — die Lösung wird dann falsch!
-   - **WANN TRENNEN:** Erstelle NUR DANN mehr als 1 Paket, wenn das PDF wirklich ein dickes Sammel-PDF aus völlig unterschiedlichen, eigenständigen Themenkapiteln ist (z. B. Kapitel 1 = KSK auf S. 1–3, Kapitel 2 = GEMA auf S. 4–6, Kapitel 3 = VStättV auf S. 7–9).
-   - **FAUSTREGEL:** Hat das PDF insgesamt nur 1 bis 6 inhaltsvolle Seiten zu demselben Oberthema -> IMMER genau **1 gemeinsames Paket** bilden!
+   - Gehören mehrere Seiten (z. B. Seite 1–6) zu derselben Situation, demselben Gesetzestext oder zur Folge Theorie → Aufgaben → Lösung -> IMMER genau 1 gemeinsames Paket (bis zu 10 Seiten)!
+   - Hat das PDF insgesamt nur 1 bis 6 inhaltsvolle Seiten zu demselben Oberthema -> IMMER genau 1 Paket!
 
-FACHZUORDNUNG (SEHR WICHTIG):
+FACHZUORDNUNG:
 ${
   targetSubjectName
-    ? `- Der Schüler hat das Zielfach FEST AUSGEWÄHLT: "${targetSubjectName}". Setze "subject_hint" bei JEDEM Paket exakt auf "${targetSubjectName}"!`
-    : `- Ordne jedes Paket einem der bestehenden Hauptfächer zu. Erfinde KEINE Unterthemen als Fachname und übernimm NIEMALS Lehrerkürzel wie "_ZeH", "_HsA", "_GeM", "_MuC", "_DoR", "_ScT", "_MaS", "_KiK"!
-- Typische Hauptfächer (Berufsschule Veranstaltungskaufmann):
-  * VKO · Veranstaltungskonzeption & -organisation
-  * BWT · Betriebswirtschaftliche Themen
-  * RW · Rechnungswesen
-  * BuB · Recht & Betriebliche Grundlagen
-  * IuF · Information & Finanzierung
-  * Mt · Märkte & Marketing
-  * PuG · Politik und Gesellschaft
-  * D · Deutsch & Kommunikation`
+    ? `- FESTES ZIELFACH: Setze "subject_hint" bei JEDEM Paket exakt auf "${targetSubjectName}"!`
+    : `- Ordne jedes Paket einem bestehenden Hauptfach zu (VKO, BWT, RW, BuB, IuF, Mt, PuG, D). KEINE Lehrerkürzel wie "_ZeH", "_HsA", "_GeM"!`
 }
-Bestehende Fächer in der App:
+Bestehende Fächer:
 ${subjectListText}
 
 VOLLSTÄNDIGE SEITEN-ÜBERSICHT:
@@ -1280,7 +1421,7 @@ ${pagesDigest}
 
 ANTWORTE NUR ALS VALIDES JSON:
 {
-  "summary_vn": "Tóm tắt ngắn gọn bằng tiếng Việt (nêu rõ giữ mấy bài lý thuyết/bài tập, bỏ mấy trang trống/nháp)",
+  "summary_vn": "Tóm tắt ngắn gọn bằng tiếng Việt",
   "groups": [
     {
       "id": "g1",
@@ -1300,12 +1441,12 @@ ANTWORTE NUR ALS VALIDES JSON:
   ]
 }`;
 
-      const result = await callGemini({ parts: [{ text: prompt }], expectJson: true, maxTokens: 4000 });
+      const result = await callGemini({ parts: [{ text: prompt }], expectJson: true, fastPack: true, maxTokens: 4000 });
       return res.status(200).json({ data: result });
     }
 
     // =========================================================================
-    // ACTION 1: NHẬP KIẾN THỨC CHẾ ĐỘ GIÁO VIÊN KÈM 1-1 — CHỐNG CẮT XÉN 100% (ZERO-OMISSION + ZERO-ENGLISH)
+    // PHA 2: TỔNG HỢP 1 MẠCH TOÀN BÀI + TRÍCH DẪN [Trang X] + LIÊN KẾT MÔN HỌC
     // =========================================================================
     if (action === 'import_onenote') {
       const {
@@ -1315,6 +1456,7 @@ ANTWORTE NUR ALS VALIDES JSON:
         targetSubjectId = null,
         targetSubjectName = '',
         teachingOnly = false,
+        relatedLessonsDigest = '',
       } = payload || {};
 
       if (!rawText.trim() && (!Array.isArray(images) || images.length === 0)) {
@@ -1325,76 +1467,69 @@ ANTWORTE NUR ALS VALIDES JSON:
         ? existingSubjects.map((s) => `- ID: "${s.id}" | DE: "${s.title_de}" | VN: "${s.title_vn}"`).join('\n')
         : '(Chưa có môn học nào)';
 
+      const hasBigContext = hasHighContextProvider();
+      const safeRelatedBlock = relatedLessonsDigest?.trim()
+        ? `\n\nFACH-KONTEXT — BEREITS GELERNTE LEKTIONEN IM SELBEN FACH (NUR für sinnvolle Querverweise / Kontinuität bei Teil 1 ↔ Teil 2 oder verwandten §§ nutzen — KEINE erfundenen Fakten!):\n${String(
+            relatedLessonsDigest
+          ).slice(0, hasBigContext ? 3200 : 1200)}\n-> Wenn diese neue Lektion direkt auf eine frühere Lektion aufbaut (z. B. Teil 1 ↔ Teil 2, gleiche Formel, verwandter Paragraph), füge am Ende der passenden Sektion einen kurzen Querverweis ein: "**🔗 Verknüpfung:** ..." (in content_de) bzw. "**🔗 Liên kết bài liên quan:** ..." (in content_vn).`
+        : '';
+
+      const safeSourceText = rawText.trim().slice(0, hasBigContext ? 36000 : 12000);
+
       const prompt = `Du bist ein herausragender, geduldiger und extrem gründlicher **Privatlehrer (IHK-Fachlehrer)** für "Veranstaltungskaufmann / Veranstaltungskauffrau" in Deutschland, der perfekt Deutsch und Vietnamesisch spricht.
 
-OBERSTES GESETZ — 100% VOLLSTÄNDIGKEIT (NULL WEGLASSUNG!):
+OBERSTES GESETZ — 100% VOLLSTÄNDIGKEIT, GANZHEITLICHE SYNTHESE & QUELLENBELEG:
 Der Schüler hat das hochgeladene PDF/OneNote-Dokument **NOCH NICHT SELBST GELESEN**!
-Wenn du auch nur EINEN EINZIGEN nummerierten Punkt (z. B. "3) Zielgruppe(n)", "4) Location", "6) Programm", "9) Besonderheiten"), EINEN Stichpunkt oder EINE Aufgabe aus dem Dokument weglässt oder zu stark zusammenfasst, **FÄLLT DER SCHÜLER IN DER IHK-PRÜFUNG DURCH!**
+Lies ALLE Seiten von Seite 1 bis zur letzten Seite **ALS EIN ZUSAMMENHÄNGENDES GANZES** (verknüpfe Zahlen/Tabellen aus Seite 1 mit den Aufgaben auf Seite 3–5 — NIEMALS Seite für Seite isoliert raten!).
 
 SCHRITT 0 — PFLICHT-CHECKLISTE IM JSON ("source_outline_checklist"):
-Liste als ALLERERSTES Feld im JSON ("source_outline_checklist") JEDE einzelne Überschrift, JEDEN nummerierten Punkt (1, 2, 3... N), JEDE Tabelle, JEDE Situation und JEDE Aufgabe aus dem Originalmaterial auf.
-Danach MUSST du JEDEN einzelnen Punkt aus deiner "source_outline_checklist" vollständig in "sections" abarbeiten — KEIN Punkt darf übrig bleiben!
+Liste als ALLERERSTES Feld im JSON ("source_outline_checklist") JEDE einzelne Überschrift, JEDEN nummerierten Punkt (1, 2, 3... N), JEDE Tabelle, JEDE Situation und JEDE Aufgabe aus dem Originalmaterial (mit Seitenzahl, z. B. "1) Zielgruppe [Seite 1]") auf.
+Danach MUSST du JEDEN einzelnen Punkt aus deiner "source_outline_checklist" vollständig in "sections" abarbeiten!
 
-STRUKTUR DER ABSCHNITTE ("sections") — FLEXIBEL NACH DOKUMENTTYP (3 bis 9 Abschnitte!):
-- **FALL A — REINES THEORIE- / ÜBERSICHTSDOKUMENT (z. B. mit 5–12 Themenpunkten wie 1) Event ... 9) Besonderheiten):**
-  * **VERBOTE:** Quetsche NIEMALS 8–9 Themenpunkte in nur 2 kurze Abschnitte und erfinde KEINEN unnötigen Füll-Abschnitt wie "Analyse & Zusammenfassung", während echte Themenpunkte aus dem Dokument fehlen!
-  * Erstelle **4 bis 9 sauber gegliederte Abschnitte** (fasse höchstens 2 eng verwandte kurze Punkte pro Abschnitt zusammen und gib JEDEM Originalpunkt eine eigene \`###\`-Zwischenüberschrift!).
-  * **In "content_de":** Übernimm **100% ALLER Fachbegriffe, Definitionen, Unterscheidungen (z. B. Fachmesse vs. Publikumsmesse), ALLER Stichpunkte, Paragraphen (§), Fristen und Zahlen** aus dem Originalmaterial! Du darfst sie übersichtlicher strukturieren (Aufzählungen, Markdown-Tabellen), aber NIEMALS Stichpunkte oder Punkte streichen!
-  * **In "content_vn":**
-    1) **Dịch chính xác, tự nhiên 100%** từng mục và từng gạch đầu dòng từ phần tiếng Đức sang tiếng Việt (tuyệt đối không dịch word-by-word gây tối nghĩa, không dính bẫy từ giả tiếng Đức!).
-    2) **Lời giáo viên (Hiểu bản chất & Mẹo thi IHK):** Cuối mỗi mục viết 2–3 câu thật sâu sắc bằng tiếng Việt giải thích TẠI SAO luật/công thức lại như vậy, chỉ rõ bẫy IHK hay gài và in đậm từ khóa tiếng Đức bắt buộc phải viết khi đi thi (cấm viết câu sáo rỗng kiểu "rất quan trọng trong thực tiễn"!).
-
-- **FALL B — DOKUMENT MIT PRAXIS-SITUATION / FALLBEISPIEL / ARBEITSAUFTRÄGEN / RECHENAUFGABEN (Aufgabe 1..N):**
-  * **Zuerst Theorie- & Gesetzestext-Abschnitte** (100% vollständig, alle Lücken im Arbeitsblatt klar ausfüllen, NICHT die Situation doppelt in einen Theorieabschnitt kopieren!).
-  * **Dann GENAU EIN Abschnitt "Original-Situation & Aufgabenstellung / Nguyên văn Tình huống & Đề bài":**
-    - Gib die VOLLSTÄNDIGE Original-Situation (alle Zahlen, Daten, Tabellen) und JEDE Aufgabenfrage (Aufgabe 1..N, Zusatzfrage/Annahme) genau EINMAL komplett in "content_de" wieder.
-    - Übersetze 100% davon in "content_vn" und analysiere die Aufgabe (dữ kiện cốt lõi, bẫy luật/thuế cần tránh, điều khoản áp dụng).
-  * **Danach 1–3 Lösungs-Abschnitte "Schritt-für-Schritt-Lösung zu jeder Aufgabe":**
-    - Bearbeite **JEDE EINZELNE Aufgabe** und jede Zusatzfrage (z. B. Reisekosten, MERKE) lückenlos der Reihe nach mit den ECHTEN Zahlen aus der Situation!
-    - Bei **Rechts-/Theorieaufgaben:** Strukturiere klar im IHK-Gutachtenstil (Obersatz / Yêu cầu → Rechtsgrundlage / Điều luật chính xác → Subsumtion / Áp dụng vào tình huống → Ergebnis / Kết luận). KEIN Casio-Block bei reinen Rechtsfragen!
-    - Bei **echten Rechenaufgaben:** Zeige klar: Yêu cầu → Công thức (LaTeX \`$$...$$\` / \`$...$\`) → Thay số & Kết quả chuẩn Đức (VD: \`3.165,00 €\`) → Giải thích TẠI SAO → **Bấm máy Casio fx-580VN X** trong inline-backtick (VD: \`[ 20000 ] [ × ] [ 0.15825 ] [ = ]\` — KHÔNG dùng 3 dấu nháy code-fence).
-    - **RECHENPRÜFUNG (PFLICHT):** Rechne JEDE Formel zweimal nach! Die Ergebnisse im deutschen Teil ("content_de") und im vietnamesischen Teil ("content_vn") MÜSSEN auf den Cent genau übereinstimmen!
+STRUKTUR DER ABSCHNITTE ("sections") — 3 bis 9 saubere Abschnitte:
+- **FALL A — REINES THEORIE- / ÜBERSICHTSDOKUMENT:**
+  * Erstelle **4 bis 9 sauber gegliederte Abschnitte** (gib JEDEM Originalpunkt eine eigene \`###\`-Zwischenüberschrift!).
+  * **In "content_de":** 100% ALLER Fachbegriffe, Definitionen, Stichpunkte, Paragraphen (§), Fristen und Zahlen + Quellenangaben \`[Seite X]\`!
+  * **In "content_vn":** 1) 100% natürliche, fachlich exakte vietnamesische Übersetzung mit \`[Trang X]\`; 2) **Lời giáo viên (Hiểu bản chất & Mẹo thi IHK):** 2–3 sắc sảo giải thích bản chất & bẫy IHK.
+- **FALL B — DOKUMENT MIT PRAXIS-SITUATION / FALLBEISPIEL / ARBEITSAUFTRÄGEN / RECHENAUFGABEN:**
+  * Zuerst Theorie- & Gesetzestext-Abschnitte (alle Lücken ausfüllen, NICHT die Situation doppelt kopieren!).
+  * Dann **GENAU EIN Abschnitt "Original-Situation & Aufgabenstellung / Nguyên văn Tình huống & Đề bài"** (alle echten Zahlen, Tabellen & jede Aufgabenfrage einmal komplett mit \`[Seite X]\` / \`[Trang X]\`).
+  * Danach **1–3 Lösungs-Abschnitte "Schritt-für-Schritt-Lösung zu jeder Aufgabe"**:
+    - Löse JEDE EINZELNE Aufgabe mit den ECHTEN Zahlen aus der Situation (verknüpfe dabei Daten von allen Seiten!).
+    - Rechtsaufgaben im IHK-Gutachtenstil (Obersatz → Rechtsgrundlage → Subsumtion → Ergebnis).
+    - Rechenaufgaben: Yêu cầu → Công thức (LaTeX \`$$...$$\`) → Thay số & Kết quả chuẩn Đức → Giải thích → **Bấm máy Casio fx-580VN X** trong inline-backtick.
+    - **RECHENPRÜFUNG (PFLICHT):** Rechne JEDE Formel zweimal nach; Ergebnisse in DE und VN müssen auf den Cent identisch sein!
 
 ${IHK_GERMAN_LAW_ACCURACY_RULES}
 
 RECHNUNGSWESEN, TABELLEN & DIAGRAMME ("diagram_json") — **STRENGES ENGLISCH-VERBOT!**:
-- Buchungssätze als Markdown-Tabelle im Grundbuch-Format (\`| Nr. | Soll-Konto | Betrag (€) | an | Haben-Konto | Betrag (€) | Begründung |\`).
-- Nutze "diagram_json" nur, wenn es wirklich zum Verständnis hilft (sonst null).
-- **ABSOLUTES ENGLISCH-VERBOT IN "diagram_json" UND IM GESAMTEN TEXT:**
-  * ALLE Titel, Beschriftungen, Schritte, Badges und Achsen in "diagram_json" MÜSSEN zu **100% auf DEUTSCH** sein (z. B. "Phasen der Messe-Organisation", "Planung", "Vorbereitung", "Durchführung", "Nachbereitung", "Phase 1" — NIEMALS Englisch wie "Planning", "Preparation", "Execution", "Follow-up", "Dismantling", "Overview"!).
-  * Erlaubte Typen:
-    a) T-Konto / Bilanz / GuV: {"type":"t_konto","title":"...","account":"...","leftHeader":"Soll","rightHeader":"Haben","soll":[{"label":"...","amount":"..."}],"haben":[{"label":"...","amount":"..."}],"totalLeft":"...","totalRight":"..."}
-    b) Mehrere T-Konten: {"type":"multi_t_konto","title":"...","accounts":[...]}
-    c) Break-even: {"type":"break_even","title":"...","kf":6000,"kv":6,"price":26,"unit":"Tickets","currency":"€"}
-    d) Angebot & Nachfrage: {"type":"supply_demand","title":"...","xLabel":"Menge","yLabel":"Preis (€)","eqPrice":50,"eqQty":400,"maxPrice":100,"maxQty":800}
-    e) Ablauf / Zeitstrahl: {"type":"flow","title":"Ablauf auf Deutsch","steps":[{"title":"Deutscher Schritt","subtitle":"Kurze deutsche Beschreibung","badge":"Phase 1"}]}
-    f) Balkendiagramm: {"type":"bar","title":"...","unit":"€","items":[{"label":"...","value":4000}]}
+- Buchungssätze als Markdown-Tabelle (\`| Nr. | Soll-Konto | Betrag (€) | an | Haben-Konto | Betrag (€) | Begründung |\`).
+- ALLE Beschriftungen in "diagram_json" 100% auf DEUTSCH (NIEMALS Englisch!).
+- Erlaubte Typen: \`t_konto\`, \`multi_t_konto\`, \`break_even\`, \`supply_demand\`, \`flow\`, \`bar\` (oder \`null\`).
 
-STRENGE FACHZUORDNUNG (KEINE ZERSPLITTERUNG!):
+STRENGE FACHZUORDNUNG:
 ${
   targetSubjectId
-    ? `- FESTES ZIELFACH: Setze "existing_subject_id" ZWINGEND auf "${targetSubjectId}" (${targetSubjectName || 'ausgewähltes Fach'}) und erfinde KEIN neues Fach!`
-    : `- Wähle ZWINGEND eines der bestehenden Hauptfächer aus der Liste unten, wenn es thematisch passt!
-- Erstelle ein neues Fach NUR, wenn es ein eigenes Schulfach ist, im Format "KÜRZEL · Voller Fachname" (VKO, BWT, RW, BuB, IuF, Mt, PuG, D).
-- VERBOTEN: Keine engen Unterthemen als Fachname und NIEMALS Lehrerkürzel ("_ZeH", "_HsA", "_GeM", "_MuC", "_DoR", "_ScT", "_MaS", "_KiK")!`
+    ? `- FESTES ZIELFACH: Setze "existing_subject_id" ZWINGEND auf "${targetSubjectId}" (${targetSubjectName || 'ausgewähltes Fach'})!`
+    : `- Wähle ZWINGEND eines der bestehenden Hauptfächer (VKO, BWT, RW, BuB, IuF, Mt, PuG, D). KEINE Lehrerkürzel!`
 }
 Bestehende Fächer:
-${subjectListText}
+${subjectListText}${safeRelatedBlock}
 
 LEKTIONSAUFBAU & YOUTUBE:
-- Erstelle **genau 1 vollständige, lückenlose Lektion** mit **3 bis 9 ausführlichen Abschnitten** in "sections", sodass **100% der "source_outline_checklist"** abgedeckt sind!
+- Erstelle **genau 1 vollständige, lückenlose Lektion** mit **3 bis 9 Abschnitten**, sodass **100% der "source_outline_checklist"** abgedeckt sind!
 - Gib pro Abschnitt 1–2 präzise deutsche YouTube-Suchbegriffe in "video_keywords" an.
 ${
   teachingOnly
-    ? `- Lasse "vocabularies", "flashcards" und "quiz_questions" als leere Arrays [] — diese werden separat erzeugt, damit du JETZT 100% deiner Token für die lückenlose Aufbereitung aller Punkte aus dem Originaldokument nutzt!`
+    ? `- Lasse "vocabularies", "flashcards" und "quiz_questions" als leere Arrays [] — diese werden in Phase 3 separat erzeugt!`
     : `- Extrahiere zusätzlich 8–12 "vocabularies", 6–8 "flashcards" und 6–8 "quiz_questions".`
 }
 
 ANTWORTE AUSSCHLIESSLICH MIT VALIDEM JSON:
 {
   "source_outline_checklist": [
-    "1) Erster Punkt / Überschrift aus dem Originaldokument",
-    "2) Zweiter Punkt / Überschrift aus dem Originaldokument"
+    "1) Erster Punkt / Überschrift [Seite 1]",
+    "2) Zweiter Punkt / Aufgabe [Seite 2]"
   ],
   "existing_subject_id": "UUID oder null",
   "subject": {
@@ -1408,14 +1543,14 @@ ANTWORTE AUSSCHLIESSLICH MIT VALIDEM JSON:
       "title_de": "Aussagekräftiger Lektionstitel Deutsch",
       "title_vn": "Tiêu đề bài học rõ ràng tiếng Việt",
       "level": "foundation",
-      "overview_de": "Klarer Überblick über alle abgedeckten Themenpunkte der Lektion (2-3 Sätze DE)",
+      "overview_de": "Klarer Überblick über alle abgedeckten Themenpunkte (2-3 Sätze DE)",
       "overview_vn": "Tổng quan đầy đủ các mục kiến thức có trong bài (2-3 câu VN)",
       "sections": [
         {
-          "heading_de": "1. Konkreter Themenblock DE (mit den darin enthaltenen Originalpunkten)",
+          "heading_de": "1. Konkreter Themenblock DE",
           "heading_vn": "1. Tiêu đề tiếng Việt tương ứng",
-          "content_de": "100% vollständiger deutscher Fachinhalt inkl. ALLER Unterpunkte, Stichpunkte, Tabellen und Begriffe aus dem Dokument (KEINE Weglassung, KEIN Englisch!)",
-          "content_vn": "Bản dịch đầy đủ 100% từng ý sang tiếng Việt + Lời giáo viên giảng dễ hiểu & mẹo thi IHK",
+          "content_de": "100% vollständiger deutscher Fachinhalt mit [Seite X] Belegen (KEIN Englisch!)",
+          "content_vn": "Bản dịch đầy đủ 100% từng ý sang tiếng Việt kèm [Trang X] + Lời giáo viên",
           "diagram_json": null,
           "video_keywords": [
             {"label": "Video giải thích ngắn", "query": "deutsche YouTube Suchanfrage"}
@@ -1429,18 +1564,17 @@ ANTWORTE AUSSCHLIESSLICH MIT VALIDEM JSON:
   ]
 }
 
-${rawText.trim() ? `VOLLSTÄNDIGES ORIGINALMATERIAL AUS DEM DOKUMENT (JEDEN EINZELNEN PUNKT, STICHPUNKT UND JEDE AUFGABE ZU 100% ÜBERNEHMEN — NICHTS WEGLASSEN!):\n${rawText.trim()}` : 'Lies alle angehängten Fotos zu 100% vollständig aus (OCR), liste alle Punkte in source_outline_checklist auf und verarbeite JEDEN einzelnen Punkt lückenlos zweisprachig (DE + VN) ohne Englisch.'}`;
+${
+  safeSourceText
+    ? `VOLLSTÄNDIGES ORIGINALMATERIAL AUS DEM DOKUMENT (ALLE SEITEN ZUSAMMENHÄNGEND VERARBEITEN — JEDEN PUNKT MIT [Seite X]/[Trang X] BELEGEN!):\n${safeSourceText}`
+    : 'Lies alle angehängten Fotos vollständig aus und verarbeite JEDEN Punkt lückenlos zweisprachig (DE + VN) ohne Englisch.'
+}`;
 
       const parts = [{ text: prompt }];
       if (Array.isArray(images)) {
         for (const img of images.slice(0, 5)) {
           if (img?.base64) {
-            parts.push({
-              inlineData: {
-                mimeType: img.mimeType || 'image/jpeg',
-                data: img.base64,
-              },
-            });
+            parts.push({ inlineData: { mimeType: img.mimeType || 'image/jpeg', data: img.base64 } });
           }
         }
       }
@@ -1451,9 +1585,10 @@ ${rawText.trim() ? `VOLLSTÄNDIGES ORIGINALMATERIAL AUS DEM DOKUMENT (JEDEN EINZ
         expectJson: true,
         preferReasoning: isCalcLesson,
         strictStrong: true,
-        maxTokens: 8000,
+        maxTokens: hasBigContext ? 14000 : 8000,
         temperature: isCalcLesson ? 0.05 : 0.15,
       });
+
       if (targetSubjectId && result && typeof result === 'object') {
         result.existing_subject_id = targetSubjectId;
       } else if (result?.subject?.title_de) {
@@ -1469,7 +1604,7 @@ ${rawText.trim() ? `VOLLSTÄNDIGES ORIGINALMATERIAL AUS DEM DOKUMENT (JEDEN EINZ
     }
 
     // =========================================================================
-    // ACTION 1C: KIỂM ĐẾM ĐỐI CHIẾU TỰ ĐỘNG (PHÁT HIỆN BẤT KỲ MỤC / Ý NÀO BỊ SÓT SO VỚI BẢN GỐC!)
+    // ACTION 1C: KIỂM ĐẾM ĐỐI CHIẾU TỰ ĐỘNG (TỰ CO GIÃN TOKEN CHỐNG 413)
     // =========================================================================
     if (action === 'audit_lesson_completeness') {
       const { lessonTitle = '', sourceText = '', currentSectionsText = '' } = payload || {};
@@ -1489,38 +1624,38 @@ ${rawText.trim() ? `VOLLSTÄNDIGES ORIGINALMATERIAL AUS DEM DOKUMENT (JEDEN EINZ
         });
       }
 
+      const hasBigContext = hasHighContextProvider();
+      // Nếu chạy OpenRouter/Gemini/OpenAI -> đọc trọn tới 24.000 ký tự không cắt cụt.
+      // Nếu dự phòng Groq Free (8K TPM) -> tự co gọn dưới 8.000 ký tự (~2.600 token) để KHÔNG BAO GIỜ dính lỗi 413!
+      const srcCap = hasBigContext ? 14000 : 4200;
+      const curCap = hasBigContext ? 16000 : 4800;
+
       const hasSource = Boolean(sourceText && sourceText.trim().length >= 30);
       const prompt = `Du bist ein extrem strenger **IHK-Fachprüfer & Deutsch-Vietnamesisch-Fachlektor** für "Veranstaltungskaufmann".
-Prüfe die ERSTELLTE LEKTION ("${lessonTitle}") gnadenlos auf **ALLE 5 QUALITÄTSKRITERIEN**:
+Prüfe die ERSTELLTE LEKTION ("${lessonTitle}") gnadenlos auf **ALLE 6 QUALITÄTSKRITERIEN**:
 
-1. **VOLLSTÄNDIGKEIT vs. ORIGINALMATERIAL**${hasSource ? '' : ' (Kein Originalmaterial angehängt — überspringe diesen Punkt und prüfe Punkte 2–5 streng!)'}:
-   - Fehlt irgendein nummerierter Punkt, eine Tabelle, eine Aufgabe, eine Zusatzfrage oder eine nicht ausgefüllte Lücke ("(_____)", "Antwort:", "MERKE:") aus dem Originalmaterial?
+1. **VOLLSTÄNDIGKEIT vs. ORIGINALMATERIAL**${hasSource ? '' : ' (Kein Originalmaterial angehängt — prüfe Punkte 2–6 streng!)'}:
+   - Fehlt irgendein nummerierter Punkt, eine Tabelle, eine Aufgabe, eine Zusatzfrage oder eine nicht ausgefüllte Lücke ("(_____)", "Antwort:", "MERKE:")?
 2. **FACH-, RECHTS-, STEUER- & RECHENKORREKTHEIT (KRITISCH!):**
    - Prüfe JEDE Zahl, JEDEN Paragraphen (§) und JEDE Formel!
-   - Sofort als KRITISCHER FEHLER melden ("has_factual_or_translation_errors": true, "needs_full_rewrite": true):
-     * Erfundene Zahlen/Freigrenzen (z. B. "5.000 € Jahreshonorar" bei § 50a EStG) oder falsche Paragraphen (z. B. "§ 8 EStG" für Wohnsitz).
-     * Verwechslung von **Freigrenze** (z. B. 250 € in § 50a EStG — NIE abziehen!) und **Freibetrag** (z. B. fälschlich "Steuerfreibetrag" genannt oder 250 € / 5.000 € vom Honorar abgezogen!).
-     * Vertauschung von **Leistungserbringer** (Künstler/Gläubiger/Steuerschuldner) und **Leistungsempfänger** (Veranstalter/Schuldner der Vergütung/Haftung) oder falsche Bezeichnung "Arbeitgeber" für Eventagentur bei freiberuflichen Künstlern.
-     * Falsche Aussagen zu Belegen/Nachweisen (z. B. "ohne Nachweis steuerfrei" bei Reisekosten!).
-     * Rechenfehler, Widerspruch zwischen DE und VN, fehlender Hinweis auf **5,5 % Solidaritätszuschlag (15,825 %)** bei § 50a Abs. 2 EStG, oder unsinnige/mathematisch falsche Casio-Tastenfolgen (z. B. Bruchtaste \`[ ■/□ ]\` für eine Subtraktion).
+   - Kritischer Fehler ("has_factual_or_translation_errors": true, "needs_full_rewrite": true) bei:
+     * Erfundenen Zahlen/Freigrenzen (z. B. "5.000 € Jahreshonorar") oder falschen Paragraphen ("§ 8 EStG" statt AO).
+     * Verwechslung von Freigrenze (250 € § 50a EStG) und Freibetrag; Vertauschung Leistungserbringer vs. Leistungsempfänger.
+     * Falschen Aussagen zu Reisekosten-Belegen ("ohne Nachweis steuerfrei").
+     * Rechenfehlern, Widersprüchen zwischen DE und VN, fehlendem Hinweis auf 5,5 % SolZ (15,825 %) bei § 50a Abs. 2 EStG, oder fehlerhaften Casio-Tastenfolgen.
 3. **ÜBERSETZUNGSQUALITÄT (DE -> VN) & SPRACHTRENNUNG:**
-   - Sofort als KRITISCHER FEHLER melden ("has_factual_or_translation_errors": true, "needs_full_rewrite": true):
-     * Falsche Freunde: \`Werbungskosten\` als "chi phí quảng cáo", \`artistische\` als "hài kịch", \`in Anspruch genommen werden\` als "yêu cầu bồi thường", oder sinnentstellende Übersetzungen ("chi phí thực tế vượt quá chi phí thực tế").
-     * Sprachleck: Vietnamesische Übersetzungsblöcke ("Übersetzung (Vietnamese)") im deutschen Teil (\`[DE]\`) oder ganze deutsche Absätze / deutsche Lehrer-Tipps im vietnamesischen Teil (\`[VN]\`).
-4. **SAUBERKEIT & KEINE DOPPELUNGEN:**
-   - Melde ("has_junk_or_duplication": true) bei: HTML-Tags (\`<u>\`, \`<br>\`), dreifachen Backticks (\`\`\`\`), OneNote-Kopf-Müll (\`[Logo: ...]\`, \`Datum: ___\`, Export-Zeitstempel), oder wenn derselbe Inhalt/die ganze Lektion doppelt in einem "Ergänzung:"-Abschnitt wiederholt wird!
-5. **ENGLISCH-VERBOT:**
-   - Melde ("has_english_leak": true) bei englischen Begriffen in Überschriften oder im \`[Diagramm JSON]\`.
-6. **ANTI-TEXTWAND (ZU VIELE WÖRTER) & ANTI-STUMMEL (ZU KURZ / ABGESCHNITTEN):**
-   - Melde ("has_verbose_law_bloat": true, "needs_full_rewrite": true), wenn die Lektion seitenweise irrelevanten Rohtext von Gesetzen abkippt (z. B. "Wirtschaftszone", "Festlandsockel", "Meeresboden", "künstliche Inseln", § 1 Abs. 2/3 EStG für Diplomaten/Grenzgänger) oder einen Abschnitt zu einer unlesbaren Bleiwüste (>2.500 Zeichen unstrukturierter Gesetzestext) aufbläht statt prüfungsrelevant für Veranstaltungskaufleute zu strukturieren!
-   - Melde ("is_too_short_or_stubby": true, "needs_full_rewrite": true), wenn die Lektion verdächtig kurz/abgeschnitten ist (z. B. nur 1–2 dürre Abschnitte, obwohl das Original mehrere Themenpunkte/Aufgaben enthält).
+   - Werbungskosten ≠ "chi phí quảng cáo", artistische ≠ "hài kịch", in Anspruch genommen ≠ "yêu cầu bồi thường".
+   - Kein VN-Block im \`[DE]\`-Teil und keine deutschen Absätze im \`[VN]\`-Teil.
+4. **SAUBERKEIT & KEINE DOPPELUNGEN:** Keine HTML-Tags (\`<u>\`, \`<br>\`), keine \`\`\`, kein OneNote-Kopf-Müll, keine doppelte "Ergänzung:".
+5. **ENGLISCH-VERBOT:** Keine englischen Begriffe in Überschriften oder im \`[Diagramm JSON]\`.
+6. **ANTI-TEXTWAND & ANTI-STUMMEL:** Keine seitenweisen irrelevanten Gesetzestexte (Wirtschaftszone/Festlandsockel/Meeresboden) und keine verdächtig kurzen 1–2-Abschnitt-Stummel.
 
 ENTSCHEIDUNGSREGEL:
-- Setze **"is_complete": true** NUR DANN, wenn ALLE 6 Punkte sauber bestanden sind (0 fehlende Punkte, 0 Fach-/Rechen-/Übersetzungsfehler, 0 Müll/Doppelung, 0 Englisch-Leck, keine Gesetzestext-Bleiwüste, nicht zu kurz)!
-- Setze **"needs_full_rewrite": true**, wenn \`has_factual_or_translation_errors\` ODER \`has_junk_or_duplication\` ODER \`has_english_leak\` ODER \`has_verbose_law_bloat\` ODER \`is_too_short_or_stubby\` zutrifft ODER >= 2 Punkte fehlen.
+- "is_complete": true NUR wenn ALLE 6 Punkte bestanden sind!
+- "needs_full_rewrite": true bei Fach-/Übersetzungsfehler, Müll/Doppelung, Englisch-Leck, Textwand, Stummel ODER >= 2 fehlenden Punkten.
 
-${hasSource ? `ORIGINALMATERIAL:\n${sourceText.slice(0, 8500)}\n\n` : ''}ERSTELLTE LEKTION (DE + VN):
-${currentSectionsText.slice(0, 10500)}
+${hasSource ? `ORIGINALMATERIAL:\n${sourceText.slice(0, srcCap)}\n\n` : ''}ERSTELLTE LEKTION (DE + VN):
+${currentSectionsText.slice(0, curCap)}
 
 ANTWORTE NUR ALS VALIDES JSON:
 {
@@ -1548,27 +1683,22 @@ ANTWORTE NUR ALS VALIDES JSON:
         parts: [{ text: prompt }],
         expectJson: true,
         strictStrong: true,
-        maxTokens: 2200,
+        maxTokens: 2400,
         temperature: 0.05,
       });
       return res.status(200).json({ data: result });
     }
 
     // =========================================================================
-    // ACTION 1D: TỰ ĐỘNG VÁ BÙ 100% CÁC MỤC / Ý CÒN THIẾU (KHÔNG LẶP LẠI PHẦN ĐÃ CÓ)
+    // ACTION 1D: VÁ BÙ PHẪU THUẬT CÁC Ý THIẾU (KÈM [Seite X] / [Trang X])
     // =========================================================================
     if (action === 'fill_missing_sections') {
-      const {
-        lessonTitle = '',
-        sourceText = '',
-        existingHeadings = [],
-        missingItems = [],
-      } = payload || {};
-
+      const { lessonTitle = '', sourceText = '', existingHeadings = [], missingItems = [] } = payload || {};
       if (!sourceText.trim() || !Array.isArray(missingItems) || missingItems.length === 0) {
         return res.status(200).json({ data: { sections: [] } });
       }
 
+      const hasBigContext = hasHighContextProvider();
       const missingListStr = missingItems
         .map((m, i) => `${i + 1}. ${m.heading_de || ''}: ${m.missing_details_vn || ''}`)
         .join('\n');
@@ -1576,31 +1706,30 @@ ANTWORTE NUR ALS VALIDES JSON:
       const prompt = `Du bist ein gründlicher IHK-Privatlehrer für "Veranstaltungskaufmann" (Deutsch + Vietnamesisch).
 Bei der Aufbereitung der Lektion "${lessonTitle}" wurden folgende Inhalte aus dem Originalmaterial ÜBERSEHEN oder gekürzt:
 
-FEHLENDE INHALTE, DIE DU JETZT ZU 100% VOLLSTÄNDIG NACHLIEFERN MUSST:
+FEHLENDE INHALTE (100% VOLLSTÄNDIG NACHLIEFERN — MIT [Seite X] / [Trang X] BELEGEN):
 ${missingListStr}
 
 BEREITS VORHANDENE ABSCHNITTE (NICHT doppelt wiederholen!):
 ${JSON.stringify(existingHeadings)}
 
 STRENGE REGELN:
-- Erstelle 1 bis 3 schlanke, präzise Ergänzungs-Abschnitte ("sections"), die AUSSCHLIESSLICH die oben genannten fehlenden Inhalte/Aufgaben nachliefern — **WIEDERHOLE NIEMALS bereits vorhandene Abschnitte oder die komplette Lektion!**
-- Nutze einen konkreten deutschen Fachtitel (NICHT das Präfix "Ergänzung: ..." mit dem kompletten Lektionstitel wiederholen!).
-- **In "content_de":** 100% NUR Deutsch, sauber strukturiert, KEIN Englisch, KEIN HTML (\`<u>\`), KEIN \`\`\`!
-- **In "content_vn":** 100% saubere, fachlich exakte vietnamesische Übersetzung + tiefgehende Lehrer-Erklärung (*Lời giáo viên*).
+- Erstelle 1 bis 3 schlanke, präzise Ergänzungs-Abschnitte ("sections") AUSSCHLIESSLICH für die fehlenden Punkte.
+- Konkreter deutscher Fachtitel (NICHT den gesamten Lektionstitel wiederholen!).
+- content_de = 100% NUR Deutsch + \`[Seite X]\`; content_vn = 100% Vietnamesisch + \`[Trang X]\` + *Lời giáo viên*.
 
 ${IHK_GERMAN_LAW_ACCURACY_RULES}
 
 VOLLSTÄNDIGES ORIGINALMATERIAL:
-${sourceText.slice(0, 8000)}
+${sourceText.slice(0, hasBigContext ? 24000 : 7500)}
 
 ANTWORTE NUR ALS VALIDES JSON:
 {
   "sections": [
     {
-      "heading_de": "Ergänzung: Konkreter deutscher Titel der nachgelieferten Punkte",
-      "heading_vn": "Bổ sung: Tiêu đề tiếng Việt tương ứng",
-      "content_de": "100% vollständiger deutscher Inhalt der fehlenden Punkte (KEINE Kürzung, KEIN Englisch!)",
-      "content_vn": "Bản dịch tiếng Việt đầy đủ 100% + Lời giáo viên",
+      "heading_de": "Konkreter deutscher Titel der nachgelieferten Punkte",
+      "heading_vn": "Tiêu đề tiếng Việt tương ứng",
+      "content_de": "100% vollständiger deutscher Inhalt mit [Seite X] (KEIN Englisch!)",
+      "content_vn": "Bản dịch tiếng Việt đầy đủ 100% kèm [Trang X] + Lời giáo viên",
       "diagram_json": null,
       "video_keywords": [
         {"label": "Video giải thích ngắn", "query": "deutsche YouTube Suchanfrage"}
@@ -1615,7 +1744,7 @@ ANTWORTE NUR ALS VALIDES JSON:
         expectJson: true,
         preferReasoning: isCalcFill,
         strictStrong: true,
-        maxTokens: 5500,
+        maxTokens: 6000,
         temperature: isCalcFill ? 0.05 : 0.15,
       });
       if (result && Array.isArray(result.sections)) {
@@ -1625,8 +1754,7 @@ ANTWORTE NUR ALS VALIDES JSON:
     }
 
     // =========================================================================
-    // ACTION 1B: TẠO TRỌN BỘ LUYỆN TẬP ĐẦY ĐỦ (TỪ VỰNG + FLASHCARDS + BÀI TEST) TỪ BÀI HỌC VỪA SOẠN
-    // (Tách riêng bước này để Phase 1 dồn 100% token cho giảng bài sâu, không bao giờ bị lỗi "1 từ · 1 thẻ · 1 câu"!)
+    // PHA 3: TẠO TRỌN BỘ LUYỆN TẬP (TỪ VỰNG + FLASHCARDS + TEST) — CHẠY TẦNG NHANH/SIÊU RẺ
     // =========================================================================
     if (action === 'generate_study_pack') {
       const { lessonTitle = '', sectionsText = '' } = payload || {};
@@ -1634,23 +1762,19 @@ ANTWORTE NUR ALS VALIDES JSON:
         return res.status(400).json({ error: 'Thiếu nội dung bài học để tạo bộ từ vựng, Flashcards & Test.' });
       }
 
+      const hasBigContext = hasHighContextProvider();
       const prompt = `Du bist ein erfahrener IHK-Prüfer und Fachlehrer für "Veranstaltungskaufmann" (Deutsch + Vietnamesisch).
 Erstelle auf Basis der folgenden vollständig ausgearbeiteten Lektion ein UMFANGREICHES ÜBUNGSPACKET (Vokabeln + Flashcards + Testfragen)!
 
 LEKTION: "${lessonTitle}"
 
 LEKTIONSINHALT:
-${sectionsText.slice(0, 7500)}
+${sectionsText.slice(0, hasBigContext ? 14000 : 6500)}
 
-STRENGE MINDESTMENGEN (BITTE UNBEDINGT EINHALTEN — NIEMALS NUR 1 EINTRAG!):
-1. **"vocabularies"**: GENAU **8 bis 12** zentrale deutsche Fachbegriffe, Verben, Gesetzesbegriffe oder Abkürzungen aus dem Text:
-   - Bei Nomen IMMER exakten Artikel ("der" / "die" / "das") und Plural ("die ...") angeben.
-   - Bei anderen Wortarten article: "", plural: "", word_type genau benennen ("Verb", "Adjektiv", "Abkürzung", "Redewendung").
-   - Immer mit präziser vietnamesischer Bedeutung, Event-Praxisbeispiel (DE + VN) und Grammatik-/Prüfungshinweis.
-2. **"flashcards"**: GENAU **6 bis 8** prüfungsrelevante zweisprachige Flashcards (Definitionen, Regeln "Was zählt dazu / nicht dazu?", Fristen, Formeln, Kontenregeln).
-3. **"quiz_questions"**: GENAU **6 bis 8** abwechslungsreiche Prüfungsfragen (4–5 Multiple-Choice "mc" mit je 4 Optionen + 2–3 offene Praxisfall-/Rechenaufgaben "essay"):
-   - Bei Rechenaufgaben in "model_answer_vn" und "explanation_vn" IMMER den klaren Rechenweg UND die **Casio fx-580VN X** Tastenfolge (\`[ ■/□ ]\`, \`[ ▼ ]\`, \`[ Ans ]\`, \`[ S⇔D ]\`, \`SOLVE\`) angeben!
-   - Nutze für mathematische Formeln sauberes LaTeX (\`$...$\` oder \`$$...$$\`).
+STRENGE MINDESTMENGEN:
+1. **"vocabularies"**: GENAU **8 bis 12** zentrale deutsche Fachbegriffe, Verben, Gesetzesbegriffe oder Abkürzungen (Nomen mit Artikel & Plural, präzise VN-Bedeutung, Event-Beispiel DE+VN, Grammatikhinweis).
+2. **"flashcards"**: GENAU **6 bis 8** prüfungsrelevante zweisprachige Flashcards.
+3. **"quiz_questions"**: GENAU **6 bis 8** Prüfungsfragen (4–5 Multiple-Choice "mc" mit 4 Optionen + 2–3 Praxisfall-/Rechenaufgaben "essay", inkl. Casio fx-580VN X Tastenfolge & LaTeX bei Rechenaufgaben).
 
 ANTWORTE AUSSCHLIESSLICH MIT VALIDEM JSON:
 {
@@ -1704,7 +1828,12 @@ ANTWORTE AUSSCHLIESSLICH MIT VALIDEM JSON:
   ]
 }`;
 
-      const result = await callGemini({ parts: [{ text: prompt }], expectJson: true, maxTokens: 7000 });
+      const result = await callGemini({
+        parts: [{ text: prompt }],
+        expectJson: true,
+        fastPack: true,
+        maxTokens: 7500,
+      });
       return res.status(200).json({ data: result });
     }
 
@@ -1725,7 +1854,7 @@ AUFGABE:
 Extrahiere JEDE Aufgabe aus dem Text / den angehängten Klausurseiten sauber und vollständig.
 - Behalte Tabellen (als Markdown-Tabellen), Zahlen, Paragraphen und Situationsbeschreibungen exakt bei!
 - Multiple-Choice -> q_type: "mc" mit options und correct_index.
-- Offene Text-, Rechen- oder Zeichnungsaufgabe -> q_type: "essay" mit ausführlicher IHK-Musterlösung (inkl. Rechenweg UND bei Rechenaufgaben mit konkreter Casio fx-580VN X Tastenfolge wie [ ■/□ ], [ Ans ], [ S⇔D ] oder SOLVE in model_answer_vn!).
+- Offene Text-, Rechen- oder Zeichnungsaufgabe -> q_type: "essay" mit ausführlicher IHK-Musterlösung (inkl. Rechenweg UND bei Rechenaufgaben mit Casio fx-580VN X Tastenfolge in model_answer_vn!).
 - Schätze realistische IHK-Punkte (5, 10, 15 oder 20) oder übernimm Originalpunkte.
 - Übersetze jede Aufgabe klar ins Vietnamesische (question_vn).
 
@@ -1754,14 +1883,7 @@ ${rawText.trim() ? `KLAUSUR-TEXT:\n${rawText.trim()}` : 'Lies alle Aufgaben voll
       const parts = [{ text: prompt }];
       if (Array.isArray(images)) {
         for (const img of images.slice(0, 3)) {
-          if (img?.base64) {
-            parts.push({
-              inlineData: {
-                mimeType: img.mimeType || 'image/jpeg',
-                data: img.base64,
-              },
-            });
-          }
+          if (img?.base64) parts.push({ inlineData: { mimeType: img.mimeType || 'image/jpeg', data: img.base64 } });
         }
       }
 
@@ -1782,7 +1904,7 @@ ${rawText.trim() ? `KLAUSUR-TEXT:\n${rawText.trim()}` : 'Lies alle Aufgaben voll
     if (action === 'explain_section') {
       const { lessonTitle, headingDe, contentDe } = payload || {};
       const prompt = `Du erklärst einem Auszubildenden (Veranstaltungskaufmann, Deutsch B2, Muttersprache Vietnamesisch) einen Berufsschul-Abschnitt extrem verständlich und praxisnah.
-Wenn der Abschnitt Rechnungswesen, Kalkulation, Prozentrechnung oder Mathematik enthält: erkläre die Rechenlogik Schritt für Schritt UND gib die genaue **Casio fx-580VN X** Tastenfolge an (nutze gezielt [ ■/□ ] + [ ▼ ] für Brüche, [ Ans ] für Kettenrechnungen, [ S⇔D ] für Dezimalzahlen und bei Rückwärtsrechnungen SOLVE: [ x ], [ ALPHA ] [ CALC ], [ SHIFT ] [ CALC ] [ = ])!
+Wenn der Abschnitt Rechnungswesen, Kalkulation, Prozentrechnung oder Mathematik enthält: erkläre die Rechenlogik Schritt für Schritt UND gib die genaue **Casio fx-580VN X** Tastenfolge an!
 
 Lektion: ${lessonTitle || ''}
 Abschnitt: ${headingDe || ''}
@@ -1790,11 +1912,11 @@ Originaltext: ${contentDe || ''}
 
 ANTWORTE NUR ALS VALIDES JSON:
 {
-  "explanation_de": "Sehr einfache, alltagsnahe Erklärung auf Deutsch (2-5 Sätze, bei Rechenthemen inkl. klarer Schrittfolge)",
-  "explanation_vn": "Giải thích siêu dễ hiểu bằng tiếng Việt (tách rõ từng bước tính và tổ hợp phím Casio fx-580VN X nếu là bài tính toán)",
+  "explanation_de": "Sehr einfache, alltagsnahe Erklärung auf Deutsch (2-5 Sätze)",
+  "explanation_vn": "Giải thích siêu dễ hiểu bằng tiếng Việt (kèm phím Casio fx-580VN X nếu có tính toán)",
   "example_de": "Konkretes Praxisbeispiel / Zahlenbeispiel aus der Eventbranche auf Deutsch",
-  "example_vn": "Bản dịch ví dụ thực tế / ví dụ số liệu tiếng Việt",
-  "exam_tip_vn": "Mẹo ăn điểm thi IHK (kèm mẹo bấm Casio fx-580VN X như dùng [ ■/□ ], [ Ans ], SOLVE tránh sai số hoặc từ khóa tiếng Đức bắt buộc)"
+  "example_vn": "Bản dịch ví dụ thực tế tiếng Việt",
+  "exam_tip_vn": "Mẹo ăn điểm thi IHK"
 }`;
 
       const result = await callGemini({ parts: [{ text: prompt }], expectJson: true, strictStrong: true, temperature: 0.15 });
@@ -1802,7 +1924,7 @@ ANTWORTE NUR ALS VALIDES JSON:
     }
 
     // =========================================================================
-    // ACTION 4: CHẤM BÀI TỰ LUẬN & ẢNH GIẤY NHÁP 2 TẦNG (VISION ĐỌC ẢNH -> 70B CHẤM CHUẨN TEILPUNKTE IHK)
+    // ACTION 4: CHẤM BÀI TỰ LUẬN & ẢNH GIẤY NHÁP 2 TẦNG (CHUẨN TEILPUNKTE IHK)
     // =========================================================================
     if (action === 'grade_quiz') {
       const { essays = [] } = payload || {};
@@ -1810,37 +1932,25 @@ ANTWORTE NUR ALS VALIDES JSON:
         return res.status(200).json({ data: { results: [] } });
       }
 
-      // TẦNG 1: Nếu có ảnh chụp bài làm viết tay / giấy nháp -> dùng Vision AI CHỈ để chép nguyên văn từng dòng chữ, số, T-Konto, trục biểu đồ
       const transcribedEssays = [];
       for (let idx = 0; idx < essays.length; idx++) {
         const e = essays[idx];
         let handwrittenTranscript = '';
         if (e.image_base64) {
           try {
-            const ocrPrompt = `Du bist ein präzises OCR-System für handgeschriebene Prüfungsantworten (Veranstaltungskaufmann IHK: Rechenwege, Buchungssätze, T-Konten, Bilanz/GuV, Diagramme, Freitext).
-Schreibe ALLES, was der Prüfling auf diesem Lösungsblatt geschrieben oder gezeichnet hat, WORT- UND ZAHLENGETREU ab — korrigiere KEINE Fehler des Prüflings!
-- Gib jede Rechenzeile genau so wieder wie geschrieben (inkl. falscher Zahlen oder Rundungen).
-- Bei Buchungssätzen: exakt "Soll ... an Haben ..." notieren.
-- Bei T-Konten / Bilanz / GuV: Soll/Aktiva und Haben/Passiva zeilenweise auflisten.
-- Bei Diagrammen: Achsenbeschriftung, Kurven, Schnittpunkt und Werte genau beschreiben.
-- Falls Text durchgestrichen ist, vermerke [durchgestrichen].
+            const ocrPrompt = `Du bist ein präzises OCR-System für handgeschriebene Prüfungsantworten (Veranstaltungskaufmann IHK).
+Schreibe ALLES, was der Prüfling geschrieben oder gezeichnet hat, WORT- UND ZAHLENGETREU ab — korrigiere KEINE Fehler des Prüflings!
 Antworte NUR mit der reinen Transkription.`;
-
-            const ocrRaw = await callGemini({
+            const ocrRes = await callGeminiWithMeta({
               parts: [
                 { text: ocrPrompt },
-                {
-                  inlineData: {
-                    mimeType: e.image_mime_type || 'image/jpeg',
-                    data: e.image_base64,
-                  },
-                },
+                { inlineData: { mimeType: e.image_mime_type || 'image/jpeg', data: e.image_base64 } },
               ],
               expectJson: false,
               maxTokens: 2000,
-              temperature: 0.1,
+              temperature: 0.05,
             });
-            handwrittenTranscript = String(ocrRaw || '').trim();
+            handwrittenTranscript = String(ocrRes?.data || '').trim();
           } catch {
             handwrittenTranscript = '(Ảnh bài làm bị mờ hoặc lỗi đọc OCR tạm thời — chỉ chấm phần chữ đã gõ nếu có)';
           }
@@ -1856,26 +1966,23 @@ Antworte NUR mit der reinen Transkription.`;
         });
       }
 
-      // TẦNG 2: Model lớn 70B (text-only, không bị đẩy sang 17B Vision!) chấm khắt khe, công tâm chuẩn Teilpunkte IHK
       const gradingPrompt = `Du bist ein erfahrener, fairer, aber fachlich sehr genauer **IHK-Prüfer** für "Veranstaltungskaufmann / Veranstaltungskauffrau" (Deutsch + Vietnamesisch).
 Bewerte die folgenden offenen Aufgaben streng nach echtem IHK-Teilpunkte-System!
-Der Prüfling darf auf Deutsch, Vietnamesisch oder gemischt antworten — und handgeschriebene Lösungsblätter wurden bereits exakt im Feld "handwritten_transcript" transkribiert.
 
-BEWERTUNGSKRITERIEN (IHK-TEILPUNKTE-SCHEMA):
-1. **Ansatz / Methode / Formel (Phương pháp & Công thức — ~40%):** Hat der Prüfling den richtigen rechtlichen/fachlichen Ansatz bzw. die richtige Formel/Kontenlogik gewählt?
-2. **Rechnung / Umsetzung / Begründung (Phép tính & Lập luận — ~40%):** Stimmen Rechenweg, Zahlen, Buchungssatz (Soll an Haben) und rechtliche Begründung? Bei Folgefehlern (Folgefehlerprinzip IHK!) trotzdem faire Teilpunkte für den richtigen Weiterrechenweg vergeben!
-3. **IHK-Fachbegriffe & Prüfungsdeutsch (Từ khóa tiếng Đức ăn điểm — ~20%):** Wurden wichtige deutsche Fachbegriffe/Paragraphen korrekt genannt?
-4. **Wenn die Antwort leer/völlig falsch/geraten ist:** Vergib realistisch 0 bis 15 Punkte (NICHT künstlich aufblasen!).
-5. **STRENGE RECHENKONSISTENZ (PFLICHT):** Rechne JEDE Zahl und Formel doppelt nach! Das Endergebnis in "feedback_de", "feedback_vn", "musterloesung_de" und "musterloesung_vn" MUSS zu 100% identisch sein — gib NIEMALS zwei unterschiedliche Ergebnisse für dieselbe Aufgabe an!
+BEWERTUNGSKRITERIEN:
+1. Ansatz / Methode / Formel (~40%)
+2. Rechnung / Umsetzung / Begründung (~40%, inkl. Folgefehlerprinzip IHK!)
+3. IHK-Fachbegriffe & Prüfungsdeutsch (~20%)
+4. Leere/völlig falsche Antwort -> realistisch 0–15 Punkte.
+5. STRENGE RECHENKONSISTENZ: Rechne JEDE Zahl doppelt nach; Endergebnisse in DE und VN müssen 100% identisch sein!
 
-PFLICHTINHALTE FÜR JEDE AUFGABE:
-- **"feedback_de":** Konkretes Prüfer-Feedback auf Deutsch (Lob für Richtiges + genaue Zeile/Stelle des Fehlers + wie der exakte IHK-Satz lauten muss).
-- **"feedback_vn":** Nhận xét cực chi tiết, sắc bén bằng tiếng Việt theo đúng 3 dòng gạch đầu dòng tách nhau bằng ký tự xuống dòng \`\\n\` (TUYỆT ĐỐI KHÔNG viết gộp tất cả vào 1 dòng liền mạch!):
+PFLICHTINHALTE:
+- "feedback_de": Konkretes Prüfer-Feedback auf Deutsch.
+- "feedback_vn": 3 dòng gạch đầu dòng tách bằng \`\\n\`:
   - **Điểm thành phần (Teilpunkte):** Phương pháp/Công thức (.../40%) · Tính toán/Lập luận (.../40%) · Từ khóa IHK (.../20%)
-  - **Chỗ làm đúng & Chỗ sai/thiếu:** Chỉ đích danh dòng nào, số nào hoặc tài khoản nào đúng/nhầm và giải thích TẠI SAO.
-  - **Câu tiếng Đức chuẩn nên viết khi đi thi:** (in đậm từ khóa ăn điểm; công thức toán viết gọn bằng \`$...$\` trong dòng hoặc \`$$...$$\` trên dòng riêng; nếu có tính toán ghi rõ phím **Casio fx-580VN X** như \`[ ■/□ ] [ 900 ] [ ÷ ] [ 50 ] [ × ] [ 20 ] [ = ]\`).
-- **"musterloesung_de":** Vollständige, mustergültige IHK-Lösung auf Deutsch (mit sauberem Rechenweg / LaTeX \`$$...$$\` / Buchungssatz).
-- **"musterloesung_vn":** Bản dịch & giải thích từng bước đáp án mẫu bằng tiếng Việt (+ bấm máy Casio fx-580VN X nếu có tính toán).
+  - **Chỗ làm đúng & Chỗ sai/thiếu:** Chỉ đích danh dòng/số/tài khoản đúng hoặc nhầm và giải thích TẠI SAO.
+  - **Câu tiếng Đức chuẩn nên viết khi đi thi:** (in đậm từ khóa ăn điểm + LaTeX + Casio fx-580VN X nếu có tính toán).
+- "musterloesung_de" & "musterloesung_vn": Đáp án mẫu chuẩn IHK song ngữ.
 
 AUFGABENLISTE:
 ${JSON.stringify(transcribedEssays, null, 2)}
@@ -1887,7 +1994,7 @@ ANTWORTE AUSSCHLIESSLICH MIT VALIDEM JSON:
       "question_id": "exakte question_id",
       "score": 85,
       "feedback_de": "Konkretes IHK-Prüferfeedback auf Deutsch",
-      "feedback_vn": "Nhận xét chi tiết theo Teilpunkte + chỉ rõ lỗi sai + cách bấm Casio fx-580VN X nếu có tính toán",
+      "feedback_vn": "Nhận xét chi tiết theo Teilpunkte",
       "musterloesung_de": "Saubere IHK-Musterlösung auf Deutsch",
       "musterloesung_vn": "Bài mẫu giải thích chi tiết bằng tiếng Việt"
     }
@@ -1899,24 +2006,21 @@ ANTWORTE AUSSCHLIESSLICH MIT VALIDEM JSON:
         expectJson: true,
         preferReasoning: true,
         strictStrong: true,
-        maxTokens: 6000,
+        maxTokens: 6500,
         temperature: 0.05,
       });
       return res.status(200).json({ data: result });
     }
 
     // =========================================================================
-    // ACTION 5: TRA TỪ ĐIỂN ĐỨC–VIỆT / VIỆT–ĐỨC SIÊU TỐC (~250ms, CHỐNG CẮT JSON & CÓ DỰ PHÒNG)
+    // ACTION 5: TRA TỪ ĐIỂN SIÊU TỐC
     // =========================================================================
     if (action === 'lookup_word') {
       const { word = '', contextSentence = '' } = payload || {};
       const cleaned = String(word || '').trim();
-      if (!cleaned) {
-        return res.status(400).json({ error: 'Thiếu từ cần tra.' });
-      }
+      if (!cleaned) return res.status(400).json({ error: 'Thiếu từ cần tra.' });
 
       const ctx = String(contextSentence || '').slice(0, 180);
-      // Phát hiện xem người dùng đang gõ tiếng Việt (có dấu tiếng Việt) hay tiếng Đức
       const isVietnameseQuery = /[ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]/i.test(cleaned);
 
       const prompt = isVietnameseQuery
@@ -1930,20 +2034,10 @@ Antworte NUR mit EINEM validen JSON (kurz, präzise):
 {"lemma_de":"Grundform ohne Artikel","article":"der|die|das oder leer","plural":"die ... oder leer","word_type":"Nomen|Verb|Adjektiv|Adverb|Präposition|Abkürzung","meaning_vn":"Nghĩa tiếng Việt ngắn gọn, đúng ngữ cảnh","example_de":"1 kurzer Beispielsatz DE","example_vn":"Dịch ví dụ VN","grammar_note_vn":"1 dòng ngắn ghi chú giống/chia động từ/ngữ pháp"}`;
 
       try {
-        const result = await callGemini({
-          parts: [{ text: prompt }],
-          expectJson: true,
-          instant: true,
-          maxTokens: 700,
-        });
+        const result = await callGemini({ parts: [{ text: prompt }], expectJson: true, instant: true, maxTokens: 700 });
         return res.status(200).json({ data: result });
       } catch (aiErr) {
-        // Dự phòng siêu nhanh để KHÔNG BAO GIỜ bị báo lỗi trắng khi người dùng đang học
-        const translated = await fallbackQuickTranslate(
-          cleaned,
-          isVietnameseQuery ? 'vi' : 'de',
-          isVietnameseQuery ? 'de' : 'vi'
-        );
+        const translated = await fallbackQuickTranslate(cleaned, isVietnameseQuery ? 'vi' : 'de', isVietnameseQuery ? 'de' : 'vi');
         if (translated) {
           return res.status(200).json({
             data: {
@@ -1963,38 +2057,29 @@ Antworte NUR mit EINEM validen JSON (kurz, präzise):
     }
 
     // =========================================================================
-    // ACTION 5B: DỊCH NHANH CÂU HỎI FLASHCARD / CÂU NGẮN ĐỨC -> VIỆT (~200ms)
+    // ACTION 5B: DỊCH NHANH CÂU NGẮN
     // =========================================================================
     if (action === 'translate_phrase') {
       const { text = '' } = payload || {};
       const cleaned = String(text || '').trim();
-      if (!cleaned) {
-        return res.status(400).json({ error: 'Thiếu nội dung cần dịch.' });
-      }
+      if (!cleaned) return res.status(400).json({ error: 'Thiếu nội dung cần dịch.' });
 
       const prompt = `Übersetze diesen deutschen Lernsatz (Veranstaltungskaufmann IHK) natürlich und genau ins Vietnamesische.
 Text: "${cleaned.slice(0, 500)}"
 Antworte NUR als JSON: {"translation_vn":"Bản dịch tiếng Việt rõ ràng, dễ hiểu"}`;
 
       try {
-        const result = await callGemini({
-          parts: [{ text: prompt }],
-          expectJson: true,
-          instant: true,
-          maxTokens: 450,
-        });
+        const result = await callGemini({ parts: [{ text: prompt }], expectJson: true, instant: true, maxTokens: 450 });
         return res.status(200).json({ data: result });
       } catch {
         const translated = await fallbackQuickTranslate(cleaned, 'de', 'vi');
-        if (translated) {
-          return res.status(200).json({ data: { translation_vn: translated } });
-        }
+        if (translated) return res.status(200).json({ data: { translation_vn: translated } });
         return res.status(500).json({ error: 'Không dịch được câu này lúc này, thử lại sau vài giây.' });
       }
     }
 
     // =========================================================================
-    // ACTION 6: TẠO THÊM FLASHCARDS
+    // ACTIONS 6, 7, 8: TẠO THÊM FLASHCARDS / QUIZ / VOCAB (TẦNG NHANH/SIÊU RẺ)
     // =========================================================================
     if (action === 'generate_more_cards') {
       const { lessonTitle, sectionsText, existingFronts = [] } = payload || {};
@@ -2002,7 +2087,7 @@ Antworte NUR als JSON: {"translation_vn":"Bản dịch tiếng Việt rõ ràng,
 Vermeide Duplikate zu: ${JSON.stringify(existingFronts)}.
 
 Inhalt:
-${sectionsText}
+${String(sectionsText || '').slice(0, 12000)}
 
 ANTWORTE NUR ALS VALIDES JSON:
 {
@@ -2018,20 +2103,17 @@ ANTWORTE NUR ALS VALIDES JSON:
     }
   ]
 }`;
-      const result = await callGemini({ parts: [{ text: prompt }], expectJson: true });
+      const result = await callGemini({ parts: [{ text: prompt }], expectJson: true, fastPack: true });
       return res.status(200).json({ data: result });
     }
 
-    // =========================================================================
-    // ACTION 7: TẠO THÊM CÂU HỎI TEST
-    // =========================================================================
     if (action === 'generate_more_quiz') {
       const { lessonTitle, sectionsText, existingQuestions = [] } = payload || {};
-      const prompt = `Erstelle 5 WEITERE, NEUE IHK-Prüfungsfragen (3 Multiple-Choice "mc" + 2 offene Aufgaben "essay") für "${lessonTitle}". Bei Rechenaufgaben gib in der vietnamesischen Lösung/Erklärung immer die genaue Casio fx-580VN X Tastenfolge ([ ■/□ ], [ Ans ], [ S⇔D ], SOLVE) an!
+      const prompt = `Erstelle 5 WEITERE, NEUE IHK-Prüfungsfragen (3 Multiple-Choice "mc" + 2 offene Aufgaben "essay") für "${lessonTitle}". Bei Rechenaufgaben gib in der vietnamesischen Lösung/Erklärung immer die genaue Casio fx-580VN X Tastenfolge an!
 Bereits vorhandene Fragen (NICHT wiederholen): ${JSON.stringify(existingQuestions.slice(0, 15))}.
 
 Inhalt:
-${sectionsText}
+${String(sectionsText || '').slice(0, 12000)}
 
 ANTWORTE NUR ALS VALIDES JSON:
 {
@@ -2056,20 +2138,17 @@ ANTWORTE NUR ALS VALIDES JSON:
     }
   ]
 }`;
-      const result = await callGemini({ parts: [{ text: prompt }], expectJson: true });
+      const result = await callGemini({ parts: [{ text: prompt }], expectJson: true, fastPack: true });
       return res.status(200).json({ data: result });
     }
 
-    // =========================================================================
-    // ACTION 8: TRÍCH XUẤT THÊM TỪ VỰNG
-    // =========================================================================
     if (action === 'generate_more_vocab') {
       const { lessonTitle, sectionsText, existingWords = [] } = payload || {};
       const prompt = `Extrahiere 6 bis 8 weitere wichtige deutsche Fachwörter, Verben und Adjektive aus der Lektion "${lessonTitle}" für das Wörterbuch.
 Bereits vorhandene Wörter (nicht wiederholen): ${JSON.stringify(existingWords)}.
 
 Text:
-${sectionsText}
+${String(sectionsText || '').slice(0, 12000)}
 
 ANTWORTE NUR ALS VALIDES JSON:
 {
@@ -2086,12 +2165,12 @@ ANTWORTE NUR ALS VALIDES JSON:
     }
   ]
 }`;
-      const result = await callGemini({ parts: [{ text: prompt }], expectJson: true });
+      const result = await callGemini({ parts: [{ text: prompt }], expectJson: true, fastPack: true });
       return res.status(200).json({ data: result });
     }
 
     // =========================================================================
-    // ACTION 9: GIA SƯ AI RIÊNG THEO TỪNG MỤC HỌC / BÀI TEST / KHO CÂU SAI (LERNPLAN 2028 IHK TUTOR)
+    // ACTION 9: GIA SƯ AI RIÊNG (LERNPLAN 2028 IHK TUTOR)
     // =========================================================================
     if (action === 'chat_tutor') {
       const {
@@ -2110,7 +2189,6 @@ ANTWORTE NUR ALS VALIDES JSON:
       } = payload || {};
 
       const cleanQuote = String(quotedText || '').trim().slice(0, 800);
-
       const cleanUserMsg = String(userMessage || '').trim();
       if (!cleanUserMsg && !image?.base64) {
         return res.status(400).json({ error: 'Vui lòng nhập câu hỏi hoặc đính kèm ảnh bài làm.' });
@@ -2124,17 +2202,17 @@ ANTWORTE NUR ALS VALIDES JSON:
         subjectName ? `- Môn học: ${subjectName}` : '',
         lessonTitle ? `- Bài học: ${lessonTitle}` : '',
         sectionHeading ? `- Mục đang học: ${sectionHeading}` : '',
-        sectionContentDe ? `\n[NỘI DUNG GỐC TIẾNG ĐỨC]:\n${String(sectionContentDe).slice(0, 3500)}` : '',
-        sectionContentVn ? `\n[BẢN DỊCH / GIẢI THÍCH TIẾNG VIỆT]:\n${String(sectionContentVn).slice(0, 2600)}` : '',
+        sectionContentDe ? `\n[NỘI DUNG GỐC TIẾNG ĐỨC]:\n${String(sectionContentDe).slice(0, 4500)}` : '',
+        sectionContentVn ? `\n[BẢN DỊCH / GIẢI THÍCH TIẾNG VIỆT]:\n${String(sectionContentVn).slice(0, 3500)}` : '',
         diagramSummary,
-        extraContext ? `\n[DỮ LIỆU BỔ SUNG / CÂU HỎI LIÊN QUAN]:\n${String(extraContext).slice(0, 4200)}` : '',
+        extraContext ? `\n[DỮ LIỆU BỔ SUNG / CÂU HỎI LIÊN QUAN]:\n${String(extraContext).slice(0, 4500)}` : '',
       ]
         .filter(Boolean)
         .join('\n');
 
-      const systemPrompt = `Bạn là **Gia sư AI riêng của LernPlan 2028**, chuyên gia giảng dạy và chấm thi IHK ngành **Veranstaltungskaufmann / Veranstaltungskauffrau** (Tổ chức sự kiện tại Đức). Học viên là người Việt đang học Ausbildung (trình độ tiếng Đức B2), chuẩn bị cho kỳ thi tốt nghiệp IHK 2028 và dùng máy tính cầm tay **Casio fx-580VN X**.
+      const systemPrompt = `Bạn là **Gia sư AI riêng của LernPlan 2028**, chuyên gia giảng dạy và chấm thi IHK ngành **Veranstaltungskaufmann / Veranstaltungskauffrau** (Tổ chức sự kiện tại Đức). Học viên là người Việt đang học Ausbildung (trình độ tiếng Đức B2), chuẩn bị cho kỳ thi tốt nghiệp IHK và dùng máy tính cầm tay **Casio fx-580VN X**.
 
-NGỮ CẢNH CỐ ĐỊNH CỦA PHẦN HỌC HIỆN TẠI (${
+NGỮ CẢNH CỐ ĐỊNH (${
         contextType === 'quiz'
           ? 'BÀI TEST'
           : contextType === 'mistakes'
@@ -2146,34 +2224,21 @@ NGỮ CẢNH CỐ ĐỊNH CỦA PHẦN HỌC HIỆN TẠI (${
 ${contextBlock || '(Học viên đang hỏi câu hỏi chung trong ngành Veranstaltungskaufmann)'}
 
 NGUYÊN TẮC TRẢ LỜI BẮT BUỘC:
-1. **Đi thẳng vào vấn đề, dễ hiểu như một người anh/chị đi trước kèm 1-1:**
-   - Giải thích bằng tiếng Việt tự nhiên, sắc bén, rõ bản chất ("tại sao lại thế?"), tuyệt đối không mở đầu kiểu rập khuôn sáo rỗng.
-   - Bám sát 100% ngữ cảnh của mục đang học ở trên (trích dẫn đúng số liệu, tên tài khoản, điều luật hoặc câu hỏi mà học viên đang hỏi).
-2. **Giữ chuẩn từ khóa tiếng Đức thi IHK:**
-   - Luôn in đậm các thuật ngữ, điều luật và tên tài khoản gốc tiếng Đức (VD: **§ 631 BGB**, **Werkvertrag**, **Deckungsbeitrag**, **Soll an Haben**, **Vorsteuer**, **Schlussbilanzkonto (SBK)**, **Künstlersozialkasse (KSK)**) để học viên thuộc mặt chữ đi thi.
-   - Khi học viên xin ví dụ, ưu tiên ví dụ thực tế sống động trong ngành tổ chức sự kiện tại Đức (concert, club event, hội nghị, thuê sân khấu/âm thanh ánh sáng, catering, ticketing, GEMA...).
-3. **Trình bày chuẩn IHK cho Kế toán & Tính toán + HƯỚNG DẪN BẤM CASIO fx-580VN X:**
-   - Công thức toán: viết bằng LaTeX chuẩn (\`$$...$$\` cho công thức lớn, \`$...$\` cho ký hiệu trong dòng, dùng \`\\frac{tử}{mẫu}\`) để app hiển thị phân số đẹp.
-   - Định khoản kế toán (Buchungssatz): trình bày rõ **Soll an Haben** hoặc kẻ bảng Markdown (\`| Soll-Konto | Betrag | an | Haben-Konto | Betrag |\`).
-   - Hễ có phép tính (Netto/Brutto 19%/7%, USt/VSt, Break-even, Kalkulation, Saldo T-Konto, Preiselastizität, KSK...): tách rõ **Công thức → Thay số → Kết quả** và luôn kèm mục **Bấm máy Casio fx-580VN X:** bằng ký hiệu phím đặt trong backtick (VD: \`[ ■/□ ] [ 6000 ] [ ▼ ] [ 26 ] [ - ] [ 6 ] [ = ]\`, \`[ Ans ]\`, \`[ S⇔D ]\`, hoặc \`SOLVE\`: \`[ x ]\`, \`[ ALPHA ] [ CALC ]\`, \`[ SHIFT ] [ CALC ] [ = ]\`).
-4. **Hỗ trợ kiểm tra chủ động & chấm ảnh bài làm:**
-   - Nếu học viên yêu cầu *"hỏi ngược lại 1 câu kiểm tra"*: ra đúng 1 câu tình huống/trắc nghiệm ngắn kiểu IHK bám sát mục này, CHƯA tiết lộ đáp án ngay — đợi học viên trả lời ở lượt sau rồi mới chấm và giải thích.
-   - Nếu học viên gửi ảnh chụp bài làm viết tay hoặc đề bài: soi kỹ từng dòng/số/định khoản trong ảnh, chỉ rõ dòng nào đúng, dòng nào sai và sửa lại chuẩn IHK.
-5. **Khi học viên TÔ ĐEN (trích dẫn) một đoạn cụ thể để hỏi:** Tập trung xoáy sâu 100% vào đúng cụm từ / dòng tính / điều luật mà học viên vừa tô đen, mổ xẻ bản chất thật dễ hiểu thay vì giảng lan man lại toàn bộ bài!
-6. **Độ dài vừa phải, dễ đọc trên màn hình:** Chia mục rõ bằng gạch đầu dòng, chữ đậm và bảng khi cần; tránh viết một khối chữ dày đặc.`;
+1. Đi thẳng vào vấn đề, dễ hiểu như người đi trước kèm 1-1; bám sát 100% ngữ cảnh mục đang học.
+2. In đậm từ khóa/điều luật/tài khoản gốc tiếng Đức (VD: **§ 631 BGB**, **Deckungsbeitrag**, **Soll an Haben**, **Künstlersozialkasse (KSK)**, **MVStättV**).
+3. Công thức toán dùng LaTeX chuẩn (\`$$...$$\` / \`$...$\`); bài tính toán luôn kèm **Bấm máy Casio fx-580VN X** trong backtick.
+4. Nếu học viên yêu cầu hỏi ngược kiểm tra: ra đúng 1 câu, CHƯA tiết lộ đáp án cho tới lượt sau.
+5. Khi học viên TÔ ĐEN một đoạn để hỏi: xoáy sâu đúng cụm từ / dòng tính / điều luật đó.
+6. Độ dài vừa phải, chia mục rõ bằng gạch đầu dòng, chữ đậm và bảng khi cần.`;
 
-      // Chuẩn hóa lịch sử 12 tin nhắn gần nhất
       const safeHistory = (Array.isArray(history) ? history : [])
         .slice(-12)
         .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
-        .map((m) => ({
-          role: m.role,
-          content: m.content.slice(0, 2600),
-        }));
+        .map((m) => ({ role: m.role, content: m.content.slice(0, 2600) }));
 
       const formattedUserText = cleanQuote
-        ? `[ĐOẠN HỌC VIÊN VỪA TÔ ĐEN ĐỂ HỎI TẬP TRUNG]:\n"${cleanQuote}"\n\n[CÂU HỎI CỦA HỌC VIÊN VỀ ĐOẠN NÀY]:\n${
-            cleanUserMsg || 'Hãy giải thích thật dễ hiểu và chi tiết đúng đoạn tôi vừa tô đen ở trên.'
+        ? `[ĐOẠN HỌC VIÊN VỪA TÔ ĐEN]:\n"${cleanQuote}"\n\n[CÂU HỎI]:\n${
+            cleanUserMsg || 'Hãy giải thích thật dễ hiểu đúng đoạn tôi vừa tô đen ở trên.'
           }`
         : cleanUserMsg;
 
@@ -2181,16 +2246,9 @@ NGUYÊN TẮC TRẢ LỜI BẮT BUỘC:
         ? [
             {
               type: 'text',
-              text:
-                formattedUserText ||
-                'Hãy đọc kỹ ảnh bài làm / tài liệu này và giải thích chi tiết từng bước giúp tôi.',
+              text: formattedUserText || 'Hãy đọc kỹ ảnh bài làm / tài liệu này và giải thích chi tiết từng bước.',
             },
-            {
-              type: 'image_url',
-              image_url: {
-                url: `data:${image.mimeType || 'image/jpeg'};base64,${image.base64}`,
-              },
-            },
+            { type: 'image_url', image_url: { url: `data:${image.mimeType || 'image/jpeg'};base64,${image.base64}` } },
           ]
         : formattedUserText;
 
@@ -2206,12 +2264,12 @@ NGUYÊN TẮC TRẢ LỜI BẮT BUỘC:
           `${cleanUserMsg} ${cleanQuote}`
         );
 
-      const { data: replyText, model: usedModel } = await callGeminiWithMeta({
+      const { data: replyText, model: usedModel, usage } = await callGeminiWithMeta({
         chatMessages,
         expectJson: false,
         preferReasoning: isCalcChat,
         strictStrong: true,
-        maxTokens: 2800,
+        maxTokens: 3200,
         temperature: isCalcChat ? 0.08 : 0.28,
       });
 
@@ -2219,6 +2277,7 @@ NGUYÊN TẮC TRẢ LỜI BẮT BUỘC:
         data: {
           reply: String(replyText || '').trim(),
           _model: usedModel || '',
+          _usage: usage || null,
         },
       });
     }
@@ -2226,7 +2285,16 @@ NGUYÊN TẮC TRẢ LỜI BẮT BUỘC:
     return res.status(400).json({ error: `Action không hợp lệ: ${action}` });
   } catch (err) {
     console.error('Gemini API error:', err);
-    const status = err?.statusCode || (/429|rate.?limit/i.test(String(err?.message || '')) ? 429 : 500);
+    const msg = String(err?.message || '');
+    const status =
+      err?.statusCode ||
+      (/\(413\)|request too large/i.test(msg)
+        ? 413
+        : /\(402\)|insufficient credits/i.test(msg)
+        ? 402
+        : /\(429\)|rate.?limit/i.test(msg)
+        ? 429
+        : 500);
     return res.status(status).json({ error: err.message || 'Lỗi máy chủ khi gọi AI.' });
   }
 }
