@@ -16,6 +16,7 @@ import {
   Wrench,
   GitMerge,
   DollarSign,
+  Clock,
 } from 'lucide-react';
 import { callGeminiApi } from '../lib/api';
 
@@ -59,14 +60,9 @@ function formatAiModelLabel(raw = '') {
   if (!m) return '';
   if (/^openrouter\//i.test(m)) {
     const slug = m.replace(/^openrouter\//i, '');
-    if (/gemini-2\.5-pro/i.test(slug)) return 'OpenRouter · Gemini 2.5 Pro';
-    if (/gemini-2\.5-flash-lite/i.test(slug)) return 'OpenRouter · Gemini 2.5 Flash Lite';
-    if (/gemini-2\.5-flash/i.test(slug)) return 'OpenRouter · Gemini 2.5 Flash';
-    if (/claude-3\.7-sonnet/i.test(slug)) return 'OpenRouter · Claude 3.7 Sonnet';
-    if (/o4-mini/i.test(slug)) return 'OpenRouter · o4-mini';
-    if (/gpt-4\.1-mini/i.test(slug)) return 'OpenRouter · GPT-4.1 mini';
-    if (/deepseek/i.test(slug)) return 'OpenRouter · DeepSeek';
-    return `OpenRouter · ${slug}`;
+    const parts = slug.split('/');
+    const shortName = parts.length > 1 ? parts[1] : slug;
+    return `OpenRouter · ${shortName}`;
   }
   if (/o4-mini/i.test(m)) return 'OpenAI · o4-mini';
   if (/gpt-4\.1-mini/i.test(m)) return 'OpenAI · GPT-4.1 mini';
@@ -137,7 +133,6 @@ function saveCachedOcr(lessonId, fingerprint, text) {
   try {
     const store = JSON.parse(localStorage.getItem(OCR_CACHE_KEY) || '{}') || {};
     store[lessonId] = { fp: fingerprint, text: text.slice(0, 32000), at: Date.now() };
-    // Giữ tối đa 55 bài OCR gần nhất để không tràn localStorage 5MB
     const entries = Object.entries(store);
     if (entries.length > 55) {
       entries.sort((a, b) => (a[1]?.at || 0) - (b[1]?.at || 0));
@@ -147,7 +142,6 @@ function saveCachedOcr(lessonId, fingerprint, text) {
     }
     localStorage.setItem(OCR_CACHE_KEY, JSON.stringify(store));
   } catch {
-    // Nếu localStorage đầy -> xóa bớt nửa cũ rồi lưu lại
     try {
       const store = JSON.parse(localStorage.getItem(OCR_CACHE_KEY) || '{}') || {};
       const entries = Object.entries(store).sort((a, b) => (b[1]?.at || 0) - (a[1]?.at || 0)).slice(0, 20);
@@ -164,7 +158,7 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function callApiWithRetry(action, payload, { maxRetries = 3, onWait = null, shouldStop = null, onUsage = null } = {}) {
+async function callApiWithRetry(action, payload, { maxRetries = 2, onWait = null, shouldStop = null, onUsage = null } = {}) {
   let attempt = 0;
   while (true) {
     if (shouldStop && shouldStop()) {
@@ -178,19 +172,20 @@ async function callApiWithRetry(action, payload, { maxRetries = 3, onWait = null
       return res;
     } catch (err) {
       const msg = String(err?.message || '');
-      // 413 Request Too Large -> TUYỆT ĐỐI KHÔNG RETRY VÔ ÍCH!
+      // 413 Request Too Large hoặc 404 model không tồn tại -> KHÔNG RETRY VÔ ÍCH!
       if (/\(413\)|request too large|context_length_exceeded|vượt quá trần token/i.test(msg)) {
         const sizeErr = new Error(msg);
         sizeErr.isTooLarge = true;
         throw sizeErr;
       }
-      // 402 OpenRouter hết số dư -> dừng ngay để lưu tiến độ
+      if (/\(404\)|no longer available|no provider serves/i.test(msg)) {
+        throw err;
+      }
       if (/\(402\)|insufficient credits|hết số dư/i.test(msg)) {
         const creditErr = new Error(msg);
         creditErr.isOutOfCredits = true;
         throw creditErr;
       }
-      // Hạn mức NGÀY (TPD) -> dừng mềm ngay
       if (/tokens per day|requests per day|\bTPD\b|\bRPD\b|daily.*limit/i.test(msg)) {
         const quotaErr = new Error(msg);
         quotaErr.isDailyQuota = true;
@@ -202,9 +197,9 @@ async function callApiWithRetry(action, payload, { maxRetries = 3, onWait = null
         throw err;
       }
       attempt += 1;
-      const waitSec = attempt === 1 ? 6 : attempt === 2 ? 14 : 25;
+      const waitSec = attempt === 1 ? 5 : 10;
       if (onWait) {
-        onWait(`AI chạm nhịp tốc độ tạm thời — tự nghỉ ${waitSec}s rồi thử lại (${attempt}/${maxRetries})...`);
+        onWait(`AI tạm bận — tự thử lại sau ${waitSec}s (${attempt}/${maxRetries})...`);
       }
       for (let s = 0; s < waitSec; s++) {
         if (shouldStop && shouldStop()) throw new Error('__STOPPED_BY_USER__');
@@ -316,7 +311,10 @@ export default function BatchAuditModal({
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [currentLessonId, setCurrentLessonId] = useState(null);
+  const [queuedIdsSet, setQueuedIdsSet] = useState(() => new Set());
   const [currentStepMsg, setCurrentStepMsg] = useState('');
+  const [liveStepsLog, setLiveStepsLog] = useState([]);
+  const [lessonElapsedSec, setLessonElapsedSec] = useState(0);
   const [activeModelName, setActiveModelName] = useState('');
   const [sessionStats, setSessionStats] = useState({ processed: 0, total: 0, patched: 0, ok: 0, errors: 0 });
   const [costTracker, setCostTracker] = useState(() => ({
@@ -330,7 +328,21 @@ export default function BatchAuditModal({
 
   const stopRequestedRef = useRef(false);
   const patchedDirtyRef = useRef(false);
-  const isOpenRouterRef = useRef(false);
+  const lessonStartTsRef = useRef(0);
+
+  // Đồng hồ đếm giây thực tế cho bài đang chạy -> nhìn phát biết ngay đang chạy nhanh hay chậm
+  useEffect(() => {
+    if (!running || !currentLessonId) {
+      setLessonElapsedSec(0);
+      return undefined;
+    }
+    lessonStartTsRef.current = Date.now();
+    setLessonElapsedSec(0);
+    const id = setInterval(() => {
+      setLessonElapsedSec(Math.floor((Date.now() - lessonStartTsRef.current) / 1000));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [running, currentLessonId]);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -343,13 +355,17 @@ export default function BatchAuditModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [running]);
 
+  const pushLiveLog = (text) => {
+    const elapsed = lessonStartTsRef.current ? Math.floor((Date.now() - lessonStartTsRef.current) / 1000) : 0;
+    setLiveStepsLog((prev) => [...prev.slice(-4), { text, sec: elapsed }]);
+  };
+
   const subjectMap = useMemo(() => {
     const m = {};
     subjects.forEach((s) => (m[s.id] = s));
     return m;
   }, [subjects]);
 
-  // Xây dựng Chỉ mục gọn các bài cùng môn để AI tự liên kết kiến thức (VD: Teil 1 <-> Teil 2, luật liên quan)
   const buildRelatedLessonsDigest = (targetLesson) => {
     if (!targetLesson?.subject_id) return '';
     const peers = lessons
@@ -370,7 +386,6 @@ export default function BatchAuditModal({
       .slice(0, 2600);
   };
 
-  // Tự động phát hiện 0ms các cụm bài bị xé lẻ từ cùng 1 file PDF
   const splitPdfClusters = useMemo(() => {
     const buckets = {};
     lessons
@@ -381,12 +396,7 @@ export default function BatchAuditModal({
         if (!info) return;
         const key = `${les.subject_id || 'none'}::${info.baseKey}`;
         if (!buckets[key]) {
-          buckets[key] = {
-            key,
-            baseName: info.baseName,
-            subject: subjectMap[les.subject_id] || null,
-            items: [],
-          };
+          buckets[key] = { key, baseName: info.baseName, subject: subjectMap[les.subject_id] || null, items: [] };
         }
         buckets[key].items.push({ lesson: les, firstPage: info.firstPage });
       });
@@ -404,7 +414,7 @@ export default function BatchAuditModal({
     const totalSplitLessons = splitPdfClusters.reduce((acc, c) => acc + c.items.length, 0);
     if (
       !window.confirm(
-        `Tự động gộp sạch ${splitPdfClusters.length} cụm bài bị xé lẻ (gồm ${totalSplitLessons} bài lẻ) về lại đúng ${splitPdfClusters.length} bài hoàn chỉnh?\n\nToàn bộ ảnh gốc (theo thứ tự Trang 1 → 2 → 3), từ vựng, Flashcards & tiến độ SRS sẽ được giữ nguyên!`
+        `Tự động gộp sạch ${splitPdfClusters.length} cụm bài bị xé lẻ (gồm ${totalSplitLessons} bài lẻ) về lại đúng ${splitPdfClusters.length} bài hoàn chỉnh?\n\nToàn bộ ảnh gốc, từ vựng, Flashcards & tiến độ SRS sẽ được giữ nguyên!`
       )
     ) {
       return;
@@ -417,7 +427,7 @@ export default function BatchAuditModal({
     try {
       for (let i = 0; i < splitPdfClusters.length; i++) {
         const cluster = splitPdfClusters[i];
-        setCurrentStepMsg(`Đang gộp tự động cụm ${i + 1}/${splitPdfClusters.length}: "${cluster.baseName}" (${cluster.items.length} bài lẻ)...`);
+        setCurrentStepMsg(`Đang gộp tự động cụm ${i + 1}/${splitPdfClusters.length}: "${cluster.baseName}"...`);
         const orderedIds = cluster.items.map((it) => it.lesson.id);
         const res = await onMergeLessonGroup(orderedIds, { silent: true });
         if (res?.primaryLessonId) {
@@ -433,9 +443,7 @@ export default function BatchAuditModal({
       });
       if (onReloadCurriculum) await onReloadCurriculum();
       setBannerType('success');
-      setBannerMsg(
-        `Đã tự động gộp gọn ${mergedClusterCount} cụm bài tách lẻ! Giờ chỉ cần bấm "Bắt đầu Tự động Quét & Vá" để AI tự dựng lại sạch 100%.`
-      );
+      setBannerMsg(`Đã gộp gọn ${mergedClusterCount} cụm bài tách lẻ! Bấm "Bắt đầu Tự động Quét & Vá" để AI dựng lại sạch 100%.`);
     } catch (err) {
       setBannerType('error');
       setBannerMsg(err?.message || 'Có lỗi khi tự động gộp các bài tách lẻ.');
@@ -565,7 +573,7 @@ export default function BatchAuditModal({
     setCurrentStepMsg('Đang lưu an toàn bài hiện tại rồi tạm dừng...');
   };
 
-  // ==================== ĐỘNG CƠ TỰ ĐỘNG QUÉT 100% & VÁ 3 PHA (CÓ CACHE OCR + ĐỒNG HỒ ĐẾM TIỀN) ====================
+  // ==================== ĐỘNG CƠ TỰ ĐỘNG QUÉT & VÁ 3 PHA (SONG SONG OCR 3x + LIVE LOG SẠCH SẼ) ====================
   const runAutoScanAndPatch = async ({ retryErrorsOnly = false } = {}) => {
     if (running) return;
 
@@ -586,6 +594,7 @@ export default function BatchAuditModal({
     setStopping(false);
     setRunning(true);
     setBannerMsg('');
+    setQueuedIdsSet(new Set(queue.map((q) => q.lesson.id)));
     setSessionStats({ processed: 0, total: queue.length, patched: 0, ok: 0, errors: 0 });
     setCostTracker((prev) => ({ ...prev, sessionUsd: 0, lastLessonUsd: 0 }));
 
@@ -602,14 +611,11 @@ export default function BatchAuditModal({
     for (let idx = 0; idx < queue.length; idx++) {
       if (shouldStop()) break;
       const item = queue[idx];
-      const { lesson, subject, sections: lesSecs, vCount, cCount, qCount, englishLeak, thinStudyPack, photosLazy } = item;
+      const { lesson, subject, sections: lesSecs, vCount, englishLeak, thinStudyPack, photosLazy } = item;
       let photos = item.photos;
       let lessonCostUsd = 0;
 
       const recordUsage = (usage, modelStr) => {
-        if (modelStr && /^openrouter\//i.test(modelStr)) {
-          isOpenRouterRef.current = true;
-        }
         if (modelStr) setActiveModelName(modelStr);
         const delta = Number(usage?.cost_usd || 0);
         if (delta > 0) {
@@ -624,26 +630,16 @@ export default function BatchAuditModal({
         }
       };
 
-      const paceDelay = async (ms) => {
-        // Nếu đang chạy OpenRouter trả trước -> bỏ nhịp chờ giả của Groq Free để chạy vèo vèo!
-        if (isOpenRouterRef.current) return;
-        const steps = Math.max(1, Math.round(ms / 500));
-        for (let s = 0; s < steps; s++) {
-          if (shouldStop()) throw new Error('__STOPPED_BY_USER__');
-          await sleep(500);
-        }
-      };
-
       setCurrentLessonId(lesson.id);
-      setCurrentStepMsg(`[${idx + 1}/${queue.length}] Bắt đầu kiểm tra "${lesson.title_de}"...`);
+      setLiveStepsLog([]);
+      setCurrentStepMsg(`[${idx + 1}/${queue.length}] Khởi động kiểm tra "${lesson.title_de}"...`);
 
       try {
-        if (idx > 0) await paceDelay(1500);
-
         if (photosLazy && onFetchLessonSource) {
-          setCurrentStepMsg(`[${idx + 1}/${queue.length}] "${lesson.title_de}" — Đang tải ảnh bản gốc từ Supabase...`);
+          setCurrentStepMsg(`[${idx + 1}/${queue.length}] Đang tải ảnh gốc từ Supabase...`);
           const rawSource = await onFetchLessonSource(lesson.id);
           photos = parseSavedPhotos(rawSource);
+          pushLiveLog(`✓ Đã tải ${photos.length} ảnh gốc từ Supabase`);
         }
 
         const needsStudyPack = autoFillStudyPack && thinStudyPack;
@@ -653,7 +649,7 @@ export default function BatchAuditModal({
         if (photos.length === 0) {
           const textOnlyNeedsRepair = item.hasLawBug || item.hasVerboseBloat || item.hasJunk || englishLeak;
           if (textOnlyNeedsRepair && lesSecs.length > 0) {
-            setCurrentStepMsg(`[${idx + 1}/${queue.length}] "${lesson.title_de}" (bài chữ có lỗi/phình dài) — Đang làm sạch & cô đọng chuẩn IHK...`);
+            setCurrentStepMsg(`[${idx + 1}/${queue.length}] Bài chữ có lỗi/phình dài — Đang làm sạch & cô đọng...`);
             const existingRawText = lesSecs.map((s) => `## ${s.heading_de || ''}\n${s.content_de || ''}`).join('\n\n');
             const aiRes = await callApiWithRetry(
               'import_onenote',
@@ -666,7 +662,7 @@ export default function BatchAuditModal({
                 teachingOnly: true,
                 relatedLessonsDigest,
               },
-              { onWait: (m) => setCurrentStepMsg(`[${idx + 1}/${queue.length}] ${m}`), shouldStop, onUsage: recordUsage }
+              { onWait: (m) => setCurrentStepMsg(m), shouldStop, onUsage: recordUsage }
             );
             const rebuiltLesson = Array.isArray(aiRes?.lessons) ? aiRes.lessons[0] : null;
             const finalSections = Array.isArray(rebuiltLesson?.sections) ? rebuiltLesson.sections : [];
@@ -704,11 +700,11 @@ export default function BatchAuditModal({
                 patchedMode: 'rewrite_text_only',
                 model: aiRes?._model || '',
                 costUsd: lessonCostUsd,
-                summary: `Đã làm sạch & cô đọng bài dán chữ (${finalSections.length} mục chuẩn IHK · ${formatUsd(lessonCostUsd)}).`,
+                summary: `Đã làm sạch & cô đọng bài dán chữ (${finalSections.length} mục · ${formatUsd(lessonCostUsd)}).`,
               });
             }
           } else if (needsStudyPack && lesSecs.length > 0) {
-            setCurrentStepMsg(`[${idx + 1}/${queue.length}] "${lesson.title_de}": Đang bổ sung Từ vựng / Flashcard / Test còn thiếu...`);
+            setCurrentStepMsg(`[${idx + 1}/${queue.length}] Đang bổ sung Từ vựng / Flashcard / Test...`);
             const digest = lesSecs.map((s) => `## ${s.heading_de || ''}\n${s.content_de || ''}\n${s.content_vn || ''}`).join('\n\n');
             const studyPack = await callApiWithRetry(
               'generate_study_pack',
@@ -749,41 +745,54 @@ export default function BatchAuditModal({
           continue;
         }
 
-        // TRƯỜNG HỢP B: Bài có ảnh bản gốc -> PHA 1: Kiểm tra OCR Cache trước (0$ nếu đã từng đọc!)
+        // TRƯỜNG HỢP B: Bài có ảnh bản gốc -> PHA 1: OCR Cache (0$) hoặc ĐỌC SONG SONG 3 ẢNH / LƯỢT (NHANH GẤP 3 LẦN!)
         const pagesToScan = photos.slice(0, 10);
         const fingerprint = computePhotosFingerprint(pagesToScan);
         let cleanOcrSource = getCachedOcr(lesson.id, fingerprint);
-        let usedOcrCache = Boolean(cleanOcrSource);
+        const usedOcrCache = Boolean(cleanOcrSource);
 
         if (!usedOcrCache) {
-          const ocrChunks = [];
-          for (let p = 0; p < pagesToScan.length; p++) {
+          const ocrResultsByIndex = new Array(pagesToScan.length).fill('');
+          const BATCH_SIZE = 3;
+          let ocrDone = 0;
+
+          for (let start = 0; start < pagesToScan.length; start += BATCH_SIZE) {
             if (shouldStop()) throw new Error('__STOPPED_BY_USER__');
-            const ph = pagesToScan[p];
+            const sliceEnd = Math.min(pagesToScan.length, start + BATCH_SIZE);
             setCurrentStepMsg(
-              `[${idx + 1}/${queue.length}] "${lesson.title_de}" — Pha 1/3: Đọc OCR ảnh gốc ${p + 1}/${pagesToScan.length}...`
+              `[${idx + 1}/${queue.length}] Pha 1/3: Đọc OCR song song trang ${start + 1}–${sliceEnd}/${pagesToScan.length}...`
             );
-            const ocrRes = await callApiWithRetry(
-              'ocr_pdf_page',
-              {
-                pageNum: p + 1,
-                image: { base64: ph.base64, mimeType: ph.mimeType },
-                existingText: '',
-              },
-              { onWait: (m) => setCurrentStepMsg(`[${idx + 1}/${queue.length}] ${m}`), shouldStop, onUsage: recordUsage }
+
+            await Promise.all(
+              pagesToScan.slice(start, sliceEnd).map(async (ph, offset) => {
+                const pIdx = start + offset;
+                const ocrRes = await callApiWithRetry(
+                  'ocr_pdf_page',
+                  {
+                    pageNum: pIdx + 1,
+                    image: { base64: ph.base64, mimeType: ph.mimeType },
+                    existingText: '',
+                  },
+                  { onWait: (m) => setCurrentStepMsg(`[Trang ${pIdx + 1}] ${m}`), shouldStop, onUsage: recordUsage }
+                );
+                if (ocrRes?.text) {
+                  ocrResultsByIndex[pIdx] = `=== Seite ${pIdx + 1} (${ph.label || `Trang ${pIdx + 1}`}) ===\n${ocrRes.text}`;
+                }
+                ocrDone += 1;
+                setCurrentStepMsg(
+                  `[${idx + 1}/${queue.length}] Pha 1/3: Đã đọc OCR ${ocrDone}/${pagesToScan.length} trang ảnh...`
+                );
+              })
             );
-            if (ocrRes?.text) {
-              ocrChunks.push(`=== Seite ${p + 1} (${ph.label || `Trang ${p + 1}`}) ===\n${ocrRes.text}`);
-            }
           }
-          cleanOcrSource = ocrChunks.join('\n\n').trim();
+
+          cleanOcrSource = ocrResultsByIndex.filter(Boolean).join('\n\n').trim();
           if (cleanOcrSource.length >= 30) {
             saveCachedOcr(lesson.id, fingerprint, cleanOcrSource);
           }
+          pushLiveLog(`✓ Pha 1 xong: OCR ${pagesToScan.length} trang ảnh (${formatUsd(lessonCostUsd)})`);
         } else {
-          setCurrentStepMsg(
-            `[${idx + 1}/${queue.length}] "${lesson.title_de}" — Dùng lại bản OCR đã lưu (0$) → Đang thẩm định...`
-          );
+          pushLiveLog(`✓ Pha 1 xong: Dùng lại bản OCR đã lưu (0$)`);
         }
 
         if (cleanOcrSource.length < 30) {
@@ -800,9 +809,7 @@ export default function BatchAuditModal({
         }
 
         // Bước 2: Thẩm định song ngữ DE + VN
-        setCurrentStepMsg(
-          `[${idx + 1}/${queue.length}] "${lesson.title_de}" — Đang thẩm định luật, số liệu & bản dịch DE/VN...`
-        );
+        setCurrentStepMsg(`[${idx + 1}/${queue.length}] Đang thẩm định luật, số liệu & bản dịch DE/VN...`);
         const currentDigest = lesSecs
           .map(
             (s, si) =>
@@ -819,7 +826,7 @@ export default function BatchAuditModal({
             sourceText: cleanOcrSource,
             currentSectionsText: currentDigest || '(Bài trống chưa có mục nào)',
           },
-          { onWait: (m) => setCurrentStepMsg(`[${idx + 1}/${queue.length}] ${m}`), shouldStop, onUsage: recordUsage }
+          { onWait: (m) => setCurrentStepMsg(m), shouldStop, onUsage: recordUsage }
         );
 
         let lessonModel = auditRes?._model || '';
@@ -847,7 +854,8 @@ export default function BatchAuditModal({
           hasBloat ||
           isStubby;
 
-        // Nếu bài ĐÃ ĐỦ 100% -> Đánh dấu XANH
+        pushLiveLog(`✓ Thẩm định xong: độ phủ ~${coverage}% (${missingItems.length} ý thiếu · ${criticalErrors.length} lỗi)`);
+
         if (!hasMissing && !hasEnglish && !needsStudyPack) {
           okCount++;
           updateRecord(lesson.id, {
@@ -867,7 +875,7 @@ export default function BatchAuditModal({
         let studyPack = null;
 
         if (!hasMissing && !hasEnglish && needsStudyPack) {
-          setCurrentStepMsg(`[${idx + 1}/${queue.length}] "${lesson.title_de}" — Pha 3/3: Bổ sung Từ vựng / Flashcard / Test...`);
+          setCurrentStepMsg(`[${idx + 1}/${queue.length}] Pha 3/3: Sinh Từ vựng / Flashcard / Test...`);
           const packDigest = lesSecs.map((s) => `## ${s.heading_de || ''}\n${s.content_de || ''}\n${s.content_vn || ''}`).join('\n\n');
           studyPack = await callApiWithRetry(
             'generate_study_pack',
@@ -899,9 +907,9 @@ export default function BatchAuditModal({
         } else if (forceFullRewrite || coverage < 75 || lesSecs.length <= 2 || missingItems.length >= 3) {
           const reasons = [];
           if (hasFactOrTransErr) reasons.push('lỗi luật/toán/dịch VN');
-          if (hasBloat) reasons.push('quá dài/nhồi toàn văn luật');
-          if (isStubby) reasons.push('ngắn cụt/thiếu nội dung');
-          if (hasJunkOrDup) reasons.push('rác định dạng/trùng lặp');
+          if (hasBloat) reasons.push('quá dài/nhồi luật');
+          if (isStubby) reasons.push('ngắn cụt/thiếu bài');
+          if (hasJunkOrDup) reasons.push('rác định dạng/lặp');
           if (hasEnglish) reasons.push('dính tiếng Anh');
           if (missingItems.length > 0) reasons.push(`thiếu ${missingItems.length} ý`);
           const reasonTag = reasons.length > 0 ? reasons.join(', ') : `chỉ đạt ${coverage}%`;
@@ -911,11 +919,8 @@ export default function BatchAuditModal({
             .slice(0, 6)
             .join('\n- ');
 
-          setCurrentStepMsg(
-            `[${idx + 1}/${queue.length}] "${lesson.title_de}" (${reasonTag}) — Pha 2/3: Dựng lại toàn bài kèm [Trang X] & liên kết môn học...`
-          );
+          setCurrentStepMsg(`[${idx + 1}/${queue.length}] Pha 2/3: Dựng lại toàn bài kèm [Trang X] & liên kết môn học...`);
 
-          await paceDelay(1000);
           const aiRes = await callApiWithRetry(
             'import_onenote',
             {
@@ -929,7 +934,7 @@ export default function BatchAuditModal({
               teachingOnly: true,
               relatedLessonsDigest,
             },
-            { onWait: (m) => setCurrentStepMsg(`[${idx + 1}/${queue.length}] ${m}`), shouldStop, onUsage: recordUsage }
+            { onWait: (m) => setCurrentStepMsg(m), shouldStop, onUsage: recordUsage }
           );
 
           if (aiRes?._model) lessonModel = aiRes._model;
@@ -941,54 +946,24 @@ export default function BatchAuditModal({
           if (!rebuiltLesson || finalSections.length === 0) {
             throw new Error('AI không trả về các mục hợp lệ khi dựng lại bài.');
           }
-
-          // Chỉ chạy hậu kiểm bổ sung nếu kết quả dựng lại bị nghi cắt cụt cục bộ (tiết kiệm ~35% chi phí & thời gian!)
-          const rebuiltDeLen = finalSections.reduce((acc, s) => acc + String(s.content_de || '').length, 0);
-          if (cleanOcrSource.length > 1600 && (finalSections.length < 2 || rebuiltDeLen < 600)) {
-            try {
-              const postDigest = finalSections.map((s, si) => `## ${si + 1}. ${s.heading_de || ''}\n${s.content_de || ''}`).join('\n\n');
-              const postAudit = await callApiWithRetry(
-                'audit_lesson_completeness',
-                { lessonTitle: lesson.title_de, sourceText: cleanOcrSource, currentSectionsText: postDigest },
-                { onWait: (m) => setCurrentStepMsg(`[${idx + 1}/${queue.length}] ${m}`), shouldStop, onUsage: recordUsage }
-              );
-              const stillMissing = Array.isArray(postAudit?.missing_items) ? postAudit.missing_items : [];
-              if (postAudit && postAudit.is_complete === false && stillMissing.length > 0) {
-                const fillRes = await callApiWithRetry(
-                  'fill_missing_sections',
-                  {
-                    lessonTitle: lesson.title_de,
-                    sourceText: cleanOcrSource,
-                    existingHeadings: finalSections.map((s) => s.heading_de || ''),
-                    missingItems: stillMissing,
-                  },
-                  { onWait: (m) => setCurrentStepMsg(`[${idx + 1}/${queue.length}] ${m}`), shouldStop, onUsage: recordUsage }
-                );
-                if (Array.isArray(fillRes?.sections) && fillRes.sections.length > 0) {
-                  finalSections = [...finalSections, ...fillRes.sections];
-                }
-              }
-            } catch {
-              // giữ kết quả chính
-            }
-          }
+          pushLiveLog(`✓ Pha 2 xong: Đã dựng ${finalSections.length} mục bằng ${formatAiModelLabel(lessonModel)}`);
 
           if (needsStudyPack) {
-            setCurrentStepMsg(`[${idx + 1}/${queue.length}] "${lesson.title_de}" — Pha 3/3: Sinh Từ vựng / Flashcard / Test...`);
-            await paceDelay(1000);
+            setCurrentStepMsg(`[${idx + 1}/${queue.length}] Pha 3/3: Sinh Từ vựng / Flashcard / Test...`);
             try {
               const packDigest = finalSections.map((s) => `## ${s.heading_de || ''}\n${s.content_de || ''}\n${s.content_vn || ''}`).join('\n\n');
               studyPack = await callApiWithRetry(
                 'generate_study_pack',
                 { lessonTitle: lesson.title_de, sectionsText: packDigest },
-                { onWait: (m) => setCurrentStepMsg(`[${idx + 1}/${queue.length}] ${m}`), shouldStop, onUsage: recordUsage }
+                { onWait: (m) => setCurrentStepMsg(m), shouldStop, onUsage: recordUsage }
               );
+              pushLiveLog(`✓ Pha 3 xong: Sinh trọn bộ Từ vựng / Flashcard / Test`);
             } catch {
               // ignore
             }
           }
 
-          setCurrentStepMsg(`[${idx + 1}/${queue.length}] Đang lưu bản đầy đủ vào Supabase...`);
+          setCurrentStepMsg(`[${idx + 1}/${queue.length}] Đang lưu bản hoàn chỉnh vào Supabase...`);
           await onApplyLessonUpgrade({
             lessonId: lesson.id,
             updateMode: 'rewrite',
@@ -1014,10 +989,7 @@ export default function BatchAuditModal({
           });
         } else {
           const names = missingItems.map((m) => m.heading_de).filter(Boolean).slice(0, 3).join(', ');
-          setCurrentStepMsg(
-            `[${idx + 1}/${queue.length}] "${lesson.title_de}" — Vá bù phẫu thuật ${missingItems.length} ý sót (${names})...`
-          );
-          await paceDelay(1000);
+          setCurrentStepMsg(`[${idx + 1}/${queue.length}] Pha 2/3: Vá bù phẫu thuật ${missingItems.length} ý sót...`);
           const fillRes = await callApiWithRetry(
             'fill_missing_sections',
             {
@@ -1026,17 +998,16 @@ export default function BatchAuditModal({
               existingHeadings: lesSecs.map((s) => s.heading_de || ''),
               missingItems,
             },
-            { onWait: (m) => setCurrentStepMsg(`[${idx + 1}/${queue.length}] ${m}`), shouldStop, onUsage: recordUsage }
+            { onWait: (m) => setCurrentStepMsg(m), shouldStop, onUsage: recordUsage }
           );
 
           if (fillRes?._model) lessonModel = fillRes._model;
           const extraSections = Array.isArray(fillRes?.sections) ? fillRes.sections : [];
-          if (extraSections.length === 0) {
-            throw new Error('AI không trả về phần bổ sung hợp lệ.');
-          }
+          if (extraSections.length === 0) throw new Error('AI không trả về phần bổ sung hợp lệ.');
+          pushLiveLog(`✓ Pha 2 xong: Vá bù +${extraSections.length} mục bằng ${formatAiModelLabel(lessonModel)}`);
 
           if (needsStudyPack) {
-            await paceDelay(1000);
+            setCurrentStepMsg(`[${idx + 1}/${queue.length}] Pha 3/3: Sinh Từ vựng / Flashcard / Test...`);
             try {
               const packDigest = [...lesSecs, ...extraSections]
                 .map((s) => `## ${s.heading_de || ''}\n${s.content_de || ''}\n${s.content_vn || ''}`)
@@ -1044,7 +1015,7 @@ export default function BatchAuditModal({
               studyPack = await callApiWithRetry(
                 'generate_study_pack',
                 { lessonTitle: lesson.title_de, sectionsText: packDigest },
-                { onWait: (m) => setCurrentStepMsg(`[${idx + 1}/${queue.length}] ${m}`), shouldStop, onUsage: recordUsage }
+                { onWait: (m) => setCurrentStepMsg(m), shouldStop, onUsage: recordUsage }
               );
             } catch {
               // ignore
@@ -1097,7 +1068,7 @@ export default function BatchAuditModal({
           errCount++;
           updateRecord(lesson.id, {
             status: 'error',
-            summary: 'Tạm dừng do chạm hạn mức ngày — bấm Tiếp tục sau khi reset hoặc gắn OPENROUTER_API_KEY.',
+            summary: 'Tạm dừng do chạm hạn mức ngày — bấm Tiếp tục sau khi reset.',
           });
           break;
         }
@@ -1109,6 +1080,11 @@ export default function BatchAuditModal({
       }
 
       processed++;
+      setQueuedIdsSet((prev) => {
+        const next = new Set(prev);
+        next.delete(lesson.id);
+        return next;
+      });
       setSessionStats({ processed, total: queue.length, patched: patchedCount, ok: okCount, errors: errCount });
     }
 
@@ -1121,18 +1097,18 @@ export default function BatchAuditModal({
     setRunning(false);
     setStopping(false);
     setCurrentLessonId(null);
+    setQueuedIdsSet(new Set());
     setCurrentStepMsg('');
+    setLiveStepsLog([]);
 
     if (hitOutOfCredits) {
       setBannerType('error');
       setBannerMsg(
-        `Đã dừng an toàn sau ${processed}/${queue.length} bài (tự vá ${patchedCount} · chi phí phiên: ${formatUsd(sessionCostAccum)}): OpenRouter hết số dư (402). Nạp thêm credit rồi bấm Tiếp tục!`
+        `Đã dừng an toàn sau ${processed}/${queue.length} bài (tự vá ${patchedCount} · chi phí phiên: ${formatUsd(sessionCostAccum)}): OpenRouter hết số dư (402).`
       );
     } else if (hitDailyQuota) {
       setBannerType('warn');
-      setBannerMsg(
-        `Đã xử lý ${processed}/${queue.length} bài (tự vá ${patchedCount}, đủ sẵn ${okCount}). Gói miễn phí tạm chạm hạn mức ngày — tiến độ đã lưu an toàn.`
-      );
+      setBannerMsg(`Đã xử lý ${processed}/${queue.length} bài (tự vá ${patchedCount}, đủ sẵn ${okCount}).`);
     } else if (stopRequestedRef.current) {
       setBannerType('info');
       setBannerMsg(
@@ -1183,10 +1159,10 @@ export default function BatchAuditModal({
             </div>
             <div className="min-w-0">
               <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white truncate">
-                Tự động Quét & Vá 100% bài bị thiếu (3 Pha · OpenRouter)
+                Tự động Quét & Vá 100% bài bị thiếu (3 Pha · OpenRouter Live)
               </h2>
               <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
-                Lưu cache OCR tránh đọc lại · Gắn trích dẫn [Trang X] · Liên kết bài cùng môn · Đếm tiền từng xu
+                Tự dò model sống · OCR song song 3x · Trích dẫn [Trang X] · Liên kết bài cùng môn · Đếm tiền từng xu
               </p>
             </div>
           </div>
@@ -1344,19 +1320,24 @@ export default function BatchAuditModal({
             </label>
           </div>
 
-          {/* Live Running Progress Panel */}
+          {/* Live Running Progress Panel (CÓ ĐỒNG HỒ GIÂY + NHẬT KÝ BƯỚC TRỰC TIẾP) */}
           {running && (
             <div className="p-4 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 border-2 border-indigo-400 dark:border-indigo-700 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2 text-xs font-extrabold text-indigo-900 dark:text-indigo-100">
                   <Loader2 className="w-4 h-4 animate-spin text-indigo-600 dark:text-indigo-400 shrink-0" />
                   <span>
-                    Đang tự động quét & vá ({sessionStats.processed}/{sessionStats.total} bài · {progressPct}%)
+                    Đang chạy ({sessionStats.processed}/{sessionStats.total} bài · {progressPct}%)
                   </span>
                 </div>
-                <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-                  Đã vá: {sessionStats.patched} · Đủ sẵn: {sessionStats.ok}
-                </span>
+                <div className="flex items-center gap-2 text-[11px] font-bold">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/80 dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                    <Clock className="w-3 h-3" /> {lessonElapsedSec}s
+                  </span>
+                  <span className="text-emerald-700 dark:text-emerald-300">
+                    Vá: {sessionStats.patched} · Đủ: {sessionStats.ok}
+                  </span>
+                </div>
               </div>
               <div className="h-2.5 bg-white dark:bg-slate-900 rounded-full overflow-hidden border border-indigo-200 dark:border-indigo-800">
                 <div
@@ -1365,18 +1346,25 @@ export default function BatchAuditModal({
                 />
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-indigo-800 dark:text-indigo-200 truncate">
+                <p className="text-xs font-bold text-indigo-900 dark:text-indigo-100 truncate">
                   {currentStepMsg || 'Đang xử lý...'}
                 </p>
                 {activeModelName && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-700 shrink-0">
-                    Đang chạy: {formatAiModelLabel(activeModelName)}
+                    Model: {formatAiModelLabel(activeModelName)}
                   </span>
                 )}
               </div>
-              <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                Mỗi bài làm xong đều được lưu ngay lập tức kèm cache OCR. Bấm <strong>Tạm dừng</strong> bất cứ lúc nào không mất tiến độ.
-              </p>
+              {liveStepsLog.length > 0 && (
+                <div className="pt-1.5 border-t border-indigo-200/70 dark:border-indigo-800/70 space-y-0.5">
+                  {liveStepsLog.map((lg, i) => (
+                    <div key={i} className="text-[11px] font-medium text-emerald-800 dark:text-emerald-300 flex items-center justify-between gap-2">
+                      <span className="truncate">{lg.text}</span>
+                      <span className="text-[10px] text-slate-400 shrink-0">{lg.sec}s</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -1427,7 +1415,7 @@ export default function BatchAuditModal({
             ))}
           </div>
 
-          {/* Per-Lesson List */}
+          {/* Per-Lesson List (ẨN SẠCH LỖI CŨ KHI BÀI ĐANG CHẠY HOẶC ĐANG XẾP HÀNG CHẠY LẠI!) */}
           <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
             {visibleItems.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-2xl">
@@ -1437,6 +1425,7 @@ export default function BatchAuditModal({
               visibleItems.map((item) => {
                 const { lesson, subject, sections: lesSecs, photos, englishLeak, suspiciousShort, thinStudyPack, record } = item;
                 const isActive = currentLessonId === lesson.id;
+                const isQueuedNow = running && !isActive && queuedIdsSet.has(lesson.id);
                 const st = record?.status;
 
                 return (
@@ -1445,6 +1434,8 @@ export default function BatchAuditModal({
                     className={`p-3 rounded-2xl border transition flex items-start justify-between gap-3 text-xs ${
                       isActive
                         ? 'bg-indigo-50/90 dark:bg-indigo-950/60 border-indigo-500 ring-1 ring-indigo-400'
+                        : isQueuedNow
+                        ? 'bg-slate-50/80 dark:bg-slate-800/40 border-indigo-200 dark:border-indigo-900/60'
                         : st === 'patched'
                         ? 'bg-emerald-50/40 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900/60'
                         : st === 'ok'
@@ -1458,7 +1449,11 @@ export default function BatchAuditModal({
                       <div className="flex items-center gap-1.5 flex-wrap">
                         {isActive ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-indigo-600 text-white">
-                            <Loader2 className="w-3 h-3 animate-spin" /> Đang quét
+                            <Loader2 className="w-3 h-3 animate-spin" /> Đang xử lý ({lessonElapsedSec}s)
+                          </span>
+                        ) : isQueuedNow ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300">
+                            Đang chờ tới lượt...
                           </span>
                         ) : st === 'patched' ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-600 text-white">
@@ -1494,7 +1489,7 @@ export default function BatchAuditModal({
                         <span className="text-[10px] text-slate-400">
                           {lesSecs.length} mục{item.photosLazy ? ' · tải ảnh khi quét' : ` · ${photos.length} ảnh gốc`}
                         </span>
-                        {record?.model && (
+                        {!isActive && !isQueuedNow && record?.model && (
                           <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/70">
                             {formatAiModelLabel(record.model)}
                           </span>
@@ -1522,8 +1517,16 @@ export default function BatchAuditModal({
 
                       <p className="font-extrabold text-slate-900 dark:text-white truncate">{lesson.title_de}</p>
 
-                      {record?.summary && (
-                        <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">{record.summary}</p>
+                      {isActive ? (
+                        <p className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 leading-snug">
+                          {currentStepMsg || 'Đang xử lý...'}
+                        </p>
+                      ) : isQueuedNow ? (
+                        <p className="text-[11px] text-slate-400 italic">Đã xếp hàng chạy lại, đang chờ bài phía trên xong...</p>
+                      ) : (
+                        record?.summary && (
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">{record.summary}</p>
+                        )
                       )}
                     </div>
 
@@ -1554,7 +1557,7 @@ export default function BatchAuditModal({
         {/* Footer Actions */}
         <div className="p-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2.5 bg-slate-50/70 dark:bg-slate-900/70">
           <div className="text-[11px] text-slate-500 dark:text-slate-400">
-            Ưu tiên tự động: bài lỗi luật/ngắn/dính tiếng Anh quét trước, tự lưu cache OCR.
+            OCR song song 3 trang/lượt · Tự dò model sống OpenRouter · Không hiện lỗi cũ khi đang chạy.
           </div>
 
           <div className="flex items-center gap-2 ml-auto">
