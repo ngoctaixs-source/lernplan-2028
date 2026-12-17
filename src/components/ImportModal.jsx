@@ -1286,7 +1286,7 @@ export default function ImportModal({
           ),
         ].join('\n\n');
 
-        const relatedLessonsDigest = buildRelatedLessonsDigest(selectedSubjectId, group.subject_hint);
+        const relatedLessonsDigest = buildRelatedLessonsDigest(selectedSubjectId, group.subject_hint).slice(0, 1200);
 
         if (i > 0) await paceDelay(1500);
 
@@ -1427,7 +1427,7 @@ export default function ImportModal({
         if (ocrTexts.length > 0) finalRawText = [finalRawText, ...ocrTexts].filter(Boolean).join('\n\n');
       }
 
-      const relatedLessonsDigest = buildRelatedLessonsDigest(selectedSubjectId, selectedSubjectObj?.title_de || '');
+      const relatedLessonsDigest = buildRelatedLessonsDigest(selectedSubjectId, selectedSubjectObj?.title_de || '').slice(0, 1200);
 
       setStatusMsg('Pha 2/3 — Tổng hợp toàn bài kèm [Trang X], liên kết bài cùng môn & giải từng bước...');
       const aiResult = await callApiWithRetry(
