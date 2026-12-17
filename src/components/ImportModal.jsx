@@ -726,17 +726,23 @@ export default function ImportModal({
       };
 
       let ocrCompleted = 0;
-      for (let i = 0; i < ocrTargets.length; i++) {
-        const pg = ocrTargets[i];
-        setStatusMsg(`Pha 1 — OCR nguyên văn trang ${pg.pageNum} (${i + 1}/${ocrTargets.length})...`);
-        try {
-          await runSinglePageOcr(pg, 1350, 0.76);
-        } catch {
-          pg.ocrFailed = true;
-        } finally {
-          ocrCompleted += 1;
-          setScanProgress({ done: ocrCompleted, total: ocrTargets.length });
-        }
+      const OCR_CONCURRENCY = 3;
+      for (let start = 0; start < ocrTargets.length; start += OCR_CONCURRENCY) {
+        const batch = ocrTargets.slice(start, start + OCR_CONCURRENCY);
+        const pageNumsLabel = batch.map((p) => p.pageNum).join(', ');
+        setStatusMsg(`Pha 1 — OCR song song trang ${pageNumsLabel} (${ocrCompleted}/${ocrTargets.length})...`);
+        await Promise.all(
+          batch.map(async (pg) => {
+            try {
+              await runSinglePageOcr(pg, 1350, 0.76);
+            } catch {
+              pg.ocrFailed = true;
+            } finally {
+              ocrCompleted += 1;
+              setScanProgress({ done: ocrCompleted, total: ocrTargets.length });
+            }
+          })
+        );
       }
 
       const failedAfterPass1 = ocrTargets.filter(
