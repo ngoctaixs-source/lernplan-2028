@@ -299,19 +299,20 @@ function scoreOpenRouterReasoning(m) {
 function scoreOpenRouterStrong(m) {
   const id = m.id.toLowerCase();
   if (m.contextLength < 64000) return -1;
-  if (m.inPrice > 1.8 || m.outPrice > 7.0) return -1;
+  // Tiết kiệm tiền: loại model quá đắt (> $1.20/1M input hoặc > $4.50/1M output) ở tầng Strong!
+  if (m.inPrice > 1.2 || m.outPrice > 4.5) return -1;
   const vBonus = extractMinorVer(id) * 0.4;
   let score = 45;
-  if (/^google\/gemini-3(\.\d+)?-flash(?!.*lite)/.test(id)) score = 145 + vBonus;
-  else if (/^google\/gemini-2\.5-flash(?!.*lite)/.test(id)) score = 140;
-  else if (/^openai\/gpt-4\.1-mini$/.test(id)) score = 136;
-  else if (/^openai\/gpt-5(\.\d+)?-mini$/.test(id)) score = 134 + vBonus;
-  else if (/^anthropic\/claude-(?:haiku-4|4(\.\d+)?-haiku)/.test(id)) score = 126;
-  else if (/^deepseek\/deepseek-(?:v3|chat)/.test(id)) score = 120;
-  else if (/^google\/gemini-3(\.\d+)?-flash-lite/.test(id)) score = 114 + vBonus;
-  else if (/^google\/gemini-2\.5-flash-lite/.test(id)) score = 110;
-  else if (/^openai\/gpt-4o-mini$/.test(id)) score = 104;
-  if (/preview|beta|exp/.test(id)) score -= 2;
+  // gpt-4.1-mini: giá rẻ (~$0.40/$1.60), không bị treo suy luận ẩn như Gemini 3.x, ra JSON chuẩn ~12-18s (~$0.010-0.014/bài)
+  if (/^openai\/gpt-4\.1-mini$/.test(id)) score = 152;
+  else if (/^deepseek\/deepseek-(?:v3|chat)$/.test(id)) score = 142;
+  else if (/^openai\/gpt-5(\.\d+)?-mini$/.test(id)) score = 136 + vBonus;
+  else if (/^google\/gemini-2\.5-flash(?!.*lite)/.test(id)) score = 132;
+  else if (/^google\/gemini-3(\.\d+)?-flash(?!.*lite)/.test(id)) score = 126 + vBonus;
+  else if (/^google\/gemini-2\.5-flash-lite$/.test(id)) score = 122;
+  else if (/^google\/gemini-3(\.\d+)?-flash-lite/.test(id)) score = 120 + vBonus;
+  else if (/^openai\/gpt-4o-mini$/.test(id)) score = 112;
+  if (/preview|beta|exp/.test(id)) score -= 3;
   if (/-\d{4}-\d{2}-\d{2}/.test(id)) score -= 4;
   return score;
 }
@@ -446,16 +447,15 @@ async function requestOpenRouterModel(
           { role: 'user', content: partsToOpenAIContent(parts) },
         ];
 
-  const isReasoning = /(?:^|\/)(?:o[134]|gpt-5|deepseek-r1)|gemini-(?:2\.5|3)/i.test(model);
+  const isGeminiThinking = /^google\/gemini-(?:2\.5|3)/i.test(model);
+  const isReasoning = /(?:^|\/)(?:o[134]|gpt-5|deepseek-r1)/i.test(model) || isGeminiThinking;
   const effectiveMaxTokens =
     maxTokens <= 512
       ? Math.max(maxTokens, isReasoning ? 512 : maxTokens)
-      : isReasoning
-      ? Math.min(16384, Math.max(maxTokens + 3000, 10000))
-      : maxTokens;
+      : Math.min(10000, maxTokens);
   const skipTemp = /^openai\/o[134]/i.test(model);
 
-  const attempt = async (useJsonFormat) => {
+  const attempt = async (useJsonFormat, includeReasoningCap = true) => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -464,6 +464,7 @@ async function requestOpenRouterModel(
         messages,
         max_tokens: effectiveMaxTokens,
         usage: { include: true },
+        ...(includeReasoningCap && isGeminiThinking ? { reasoning: { effort: 'low' } } : {}),
         ...(!skipTemp ? { temperature } : {}),
         ...(useJsonFormat ? { response_format: { type: 'json_object' } } : {}),
       };
@@ -492,8 +493,8 @@ async function requestOpenRouterModel(
     return { ok: false, status: 0, error: `[OpenRouter/${model}] Lỗi mạng/timeout: ${netErr.message}` };
   }
 
-  if (!res.ok && res.status === 400 && expectJson && /json|response_format/i.test(data?.error?.message || '')) {
-    const retry = await attempt(false);
+  if (!res.ok && res.status === 400 && /json|response_format|reasoning/i.test(data?.error?.message || '')) {
+    const retry = await attempt(false, false);
     if (retry.netErr) {
       return { ok: false, status: 0, error: `[OpenRouter/${model}] Lỗi mạng/timeout: ${retry.netErr.message}` };
     }
@@ -984,7 +985,7 @@ export default async function handler(req, res) {
     const t0 = Date.now();
     const report = {
       ok: false,
-      version: 'v29-openrouter-fast-no504',
+      version: 'v31-openrouter-budget-smart',
       activeEngine: null,
       openrouterConfigured: Boolean(orKey),
       latencyMs: null,
@@ -1339,7 +1340,7 @@ ${
         // Luôn dùng tầng Strong tốc độ cao (gemini-3.8-flash / gpt-4.1-mini) cho soạn bài JSON dài để tránh 504 timeout Vercel!
         preferReasoning: false,
         strictStrong: true,
-        maxTokens: hasBigContext ? 10500 : 8000,
+        maxTokens: 6800,
         temperature: isCalcLesson ? 0.05 : 0.15,
       });
 
@@ -1379,8 +1380,9 @@ ${
       }
 
       const hasBigContext = hasHighContextProvider();
-      const srcCap = hasBigContext ? 14000 : 4200;
-      const curCap = hasBigContext ? 16000 : 4800;
+      // Tiết kiệm token đầu vào/đầu ra: giới hạn gọn đủ đọc toàn bộ ý chính (~9.000-10.500 ký tự)
+      const srcCap = hasBigContext ? 9500 : 4000;
+      const curCap = hasBigContext ? 10500 : 4500;
       const hasSource = Boolean(sourceText && sourceText.trim().length >= 30);
 
       const prompt = `Du bist ein extrem strenger **IHK-Fachprüfer & Deutsch-Vietnamesisch-Fachlektor** für "Veranstaltungskaufmann".
@@ -1423,8 +1425,9 @@ ANTWORTE NUR ALS VALIDES JSON:
       const result = await callGemini({
         parts: [{ text: prompt }],
         expectJson: true,
-        strictStrong: true,
-        maxTokens: 2400,
+        strictStrong: false,
+        fastPack: true,
+        maxTokens: 1400,
         temperature: 0.05,
       });
       return res.status(200).json({ data: result });
@@ -1559,7 +1562,7 @@ ANTWORTE AUSSCHLIESSLICH MIT VALIDEM JSON:
   ]
 }`;
 
-      const result = await callGemini({ parts: [{ text: prompt }], expectJson: true, fastPack: true, maxTokens: 7500 });
+      const result = await callGemini({ parts: [{ text: prompt }], expectJson: true, fastPack: true, maxTokens: 4500 });
       return res.status(200).json({ data: result });
     }
 
