@@ -563,7 +563,7 @@ async function callOpenRouter({
     const remaining = deadline - Date.now();
     if (remaining < 5000 || non404Attempts >= 3) break;
 
-    const perCallTimeout = Math.min(instant ? 12000 : hasImages ? 26000 : 34000, remaining);
+    const perCallTimeout = Math.min(instant ? 12000 : hasImages ? 28000 : 44000, remaining);
     const res = await requestOpenRouterModel(orKey, model, parts, expectJson, {
       timeoutMs: perCallTimeout,
       maxTokens: instant ? Math.min(maxTokens, 800) : maxTokens,
@@ -984,7 +984,7 @@ export default async function handler(req, res) {
     const t0 = Date.now();
     const report = {
       ok: false,
-      version: 'v28-openrouter-chat-clean',
+      version: 'v29-openrouter-fast-no504',
       activeEngine: null,
       openrouterConfigured: Boolean(orKey),
       latencyMs: null,
@@ -1336,9 +1336,10 @@ ${
       const result = await callGemini({
         parts,
         expectJson: true,
-        preferReasoning: isCalcLesson,
+        // Luôn dùng tầng Strong tốc độ cao (gemini-3.8-flash / gpt-4.1-mini) cho soạn bài JSON dài để tránh 504 timeout Vercel!
+        preferReasoning: false,
         strictStrong: true,
-        maxTokens: hasBigContext ? 14000 : 8000,
+        maxTokens: hasBigContext ? 10500 : 8000,
         temperature: isCalcLesson ? 0.05 : 0.15,
       });
 
@@ -1479,7 +1480,7 @@ ANTWORTE NUR ALS VALIDES JSON:
       const result = await callGemini({
         parts: [{ text: prompt }],
         expectJson: true,
-        preferReasoning: isCalcFill,
+        preferReasoning: false,
         strictStrong: true,
         maxTokens: 6000,
         temperature: isCalcFill ? 0.05 : 0.15,
