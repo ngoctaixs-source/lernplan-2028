@@ -241,18 +241,24 @@ function partsToOpenAIContent(parts) {
 // Không bao giờ bị 404 vì OpenRouter khai tử model cũ nữa.
 // =============================================================================
 const OR_BLOCKED_MODEL_RE =
-  /:free|:extended|:nitro|:floor|:online|audio|tts|whisper|embed|moderation|guard|safeguard|imagen|image-preview|dall-e|flux|veo|sora|robotics|realtime|deep-research|codex|coder|translate|search-preview|nano-banana|openrouter\/auto|openrouter\/free/i;
+  /:|batch|customtools|audio|tts|whisper|embed|moderation|guard|safeguard|imagen|image-preview|dall-e|flux|veo|sora|robotics|realtime|deep-research|codex|coder|translate|search-preview|nano-banana|openrouter\/auto|openrouter\/free/i;
+
+function extractMinorVer(id) {
+  const m = String(id || '').match(/-(?:3|4|5)\.(\d+)/);
+  return m ? Math.min(9, Number(m[1]) || 0) : 0;
+}
 
 function scoreOpenRouterVision(m) {
   const id = m.id.toLowerCase();
   if (!m.supportsVision || m.contextLength < 64000) return -1;
   if (m.inPrice > 2.2 || m.outPrice > 9.0) return -1;
+  const vBonus = extractMinorVer(id) * 0.4;
   let score = 50;
-  if (/^google\/gemini-3(\.\d+)?-flash(?!.*lite)/.test(id)) score = 140;
+  if (/^google\/gemini-3(\.\d+)?-flash(?!.*lite)/.test(id)) score = 140 + vBonus;
   else if (/^google\/gemini-2\.5-flash(?!.*lite)/.test(id)) score = 132;
   else if (/^openai\/gpt-4\.1-mini$/.test(id)) score = 128;
-  else if (/^openai\/gpt-5(\.\d+)?-mini$/.test(id)) score = 126;
-  else if (/^google\/gemini-3(\.\d+)?-flash-lite/.test(id)) score = 118;
+  else if (/^openai\/gpt-5(\.\d+)?-mini$/.test(id)) score = 126 + vBonus;
+  else if (/^google\/gemini-3(\.\d+)?-flash-lite/.test(id)) score = 118 + vBonus;
   else if (/^google\/gemini-2\.5-flash-lite/.test(id)) score = 115;
   else if (/^openai\/gpt-4o-mini$/.test(id)) score = 110;
   else if (/^anthropic\/claude-(?:haiku-4|4(\.\d+)?-haiku|3\.5-haiku)/.test(id)) score = 104;
@@ -260,33 +266,32 @@ function scoreOpenRouterVision(m) {
   else if (/^openai\/gpt-4\.1$/.test(id)) score = 92;
   else if (/^qwen\/qwen.*vl/.test(id)) score = 85;
   else if (m.inPrice <= 0.8 && m.outPrice <= 3.0) score = 70;
-  // Ưu tiên tên gọn (bản chính thức hơn bản gắn ngày/beta)
-  if (/preview|beta|exp/.test(id)) score -= 4;
-  if (/-\d{4}-\d{2}-\d{2}|:\w+$/.test(id)) score -= 3;
+  if (/preview|beta|exp/.test(id)) score -= 2;
+  if (/-\d{4}-\d{2}-\d{2}/.test(id)) score -= 3;
   return score;
 }
 
 function scoreOpenRouterReasoning(m) {
   const id = m.id.toLowerCase();
   if (m.contextLength < 64000) return -1;
-  // Khóa trần giá thông minh (<= $5 input, <= $20 output) để $10 dùng bền hàng trăm bài!
   if (m.inPrice > 5.0 || m.outPrice > 20.0) return -1;
+  const vBonus = extractMinorVer(id) * 0.4;
   let score = 40;
-  if (/^google\/gemini-3(\.\d+)?-pro/.test(id)) score = 150;
-  else if (/^anthropic\/claude-sonnet-4(\.\d+)?$/.test(id) || /^anthropic\/claude-4(\.\d+)?-sonnet$/.test(id)) score = 146;
-  else if (/^openai\/gpt-5(\.\d+)?$/.test(id)) score = 144;
+  if (/^google\/gemini-3(\.\d+)?-pro/.test(id)) score = 150 + vBonus;
+  else if (/^anthropic\/claude-sonnet-4(\.\d+)?$/.test(id) || /^anthropic\/claude-4(\.\d+)?-sonnet$/.test(id)) score = 146 + vBonus;
+  else if (/^openai\/gpt-5(\.\d+)?$/.test(id)) score = 144 + vBonus;
   else if (/^google\/gemini-2\.5-pro/.test(id)) score = 140;
   else if (/^openai\/gpt-4\.1$/.test(id)) score = 136;
-  else if (/^openai\/gpt-5(\.\d+)?-mini$/.test(id)) score = 132;
+  else if (/^openai\/gpt-5(\.\d+)?-mini$/.test(id)) score = 132 + vBonus;
   else if (/^openai\/o4-mini$/.test(id) || /^openai\/o3-mini$/.test(id)) score = 128;
   else if (/^anthropic\/claude-3\.7-sonnet/.test(id) || /^anthropic\/claude-3\.5-sonnet/.test(id)) score = 124;
-  else if (/^google\/gemini-3(\.\d+)?-flash(?!.*lite)/.test(id)) score = 120;
+  else if (/^google\/gemini-3(\.\d+)?-flash(?!.*lite)/.test(id)) score = 120 + vBonus;
   else if (/^openai\/gpt-4\.1-mini$/.test(id)) score = 116;
   else if (/^google\/gemini-2\.5-flash(?!.*lite)/.test(id)) score = 114;
   else if (/^deepseek\/deepseek-(?:v3|chat|r1)/.test(id)) score = 108;
   else if (/^anthropic\/claude-(?:haiku-4|4(\.\d+)?-haiku)/.test(id)) score = 104;
   else if (/^google\/gemini-.*flash-lite/.test(id)) score = 90;
-  if (/preview|beta|exp/.test(id)) score -= 3;
+  if (/preview|beta|exp/.test(id)) score -= 2;
   if (/-\d{4}-\d{2}-\d{2}/.test(id)) score -= 4;
   return score;
 }
@@ -295,17 +300,18 @@ function scoreOpenRouterStrong(m) {
   const id = m.id.toLowerCase();
   if (m.contextLength < 64000) return -1;
   if (m.inPrice > 1.8 || m.outPrice > 7.0) return -1;
+  const vBonus = extractMinorVer(id) * 0.4;
   let score = 45;
-  if (/^google\/gemini-3(\.\d+)?-flash(?!.*lite)/.test(id)) score = 145;
+  if (/^google\/gemini-3(\.\d+)?-flash(?!.*lite)/.test(id)) score = 145 + vBonus;
   else if (/^google\/gemini-2\.5-flash(?!.*lite)/.test(id)) score = 140;
   else if (/^openai\/gpt-4\.1-mini$/.test(id)) score = 136;
-  else if (/^openai\/gpt-5(\.\d+)?-mini$/.test(id)) score = 134;
+  else if (/^openai\/gpt-5(\.\d+)?-mini$/.test(id)) score = 134 + vBonus;
   else if (/^anthropic\/claude-(?:haiku-4|4(\.\d+)?-haiku)/.test(id)) score = 126;
   else if (/^deepseek\/deepseek-(?:v3|chat)/.test(id)) score = 120;
-  else if (/^google\/gemini-3(\.\d+)?-flash-lite/.test(id)) score = 114;
+  else if (/^google\/gemini-3(\.\d+)?-flash-lite/.test(id)) score = 114 + vBonus;
   else if (/^google\/gemini-2\.5-flash-lite/.test(id)) score = 110;
   else if (/^openai\/gpt-4o-mini$/.test(id)) score = 104;
-  if (/preview|beta|exp/.test(id)) score -= 3;
+  if (/preview|beta|exp/.test(id)) score -= 2;
   if (/-\d{4}-\d{2}-\d{2}/.test(id)) score -= 4;
   return score;
 }
@@ -314,16 +320,17 @@ function scoreOpenRouterFast(m) {
   const id = m.id.toLowerCase();
   if (m.contextLength < 32000) return -1;
   if (m.inPrice > 0.65 || m.outPrice > 2.6) return -1;
+  const vBonus = extractMinorVer(id) * 0.4;
   let score = 45;
-  if (/^google\/gemini-2\.5-flash-lite$/.test(id)) score = 145;
-  else if (/^google\/gemini-3(\.\d+)?-flash-lite/.test(id)) score = 142;
-  else if (/^openai\/gpt-4\.1-nano$/.test(id) || /^openai\/gpt-5(\.\d+)?-nano$/.test(id)) score = 132;
+  if (/^google\/gemini-3(\.\d+)?-flash-lite/.test(id)) score = 144 + vBonus;
+  else if (/^google\/gemini-2\.5-flash-lite$/.test(id)) score = 142;
+  else if (/^openai\/gpt-4\.1-nano$/.test(id) || /^openai\/gpt-5(\.\d+)?-nano$/.test(id)) score = 132 + vBonus;
   else if (/^openai\/gpt-4\.1-mini$/.test(id)) score = 126;
-  else if (/^google\/gemini-3(\.\d+)?-flash/.test(id)) score = 122;
+  else if (/^google\/gemini-3(\.\d+)?-flash/.test(id)) score = 122 + vBonus;
   else if (/^google\/gemini-2\.5-flash/.test(id)) score = 120;
   else if (/^openai\/gpt-4o-mini$/.test(id)) score = 112;
   else if (/^deepseek\/deepseek-(?:v3|chat)/.test(id)) score = 105;
-  if (/preview|beta|exp/.test(id)) score -= 3;
+  if (/preview|beta|exp/.test(id)) score -= 2;
   if (/-\d{4}-\d{2}-\d{2}/.test(id)) score -= 4;
   return score;
 }
@@ -439,8 +446,13 @@ async function requestOpenRouterModel(
           { role: 'user', content: partsToOpenAIContent(parts) },
         ];
 
-  const isReasoning = /(?:^|\/)(?:o[134]|gpt-5|deepseek-r1)|gemini-.*pro/i.test(model);
-  const effectiveMaxTokens = isReasoning ? Math.min(16384, Math.max(maxTokens + 2500, 10000)) : maxTokens;
+  const isReasoning = /(?:^|\/)(?:o[134]|gpt-5|deepseek-r1)|gemini-(?:2\.5|3)/i.test(model);
+  const effectiveMaxTokens =
+    maxTokens <= 512
+      ? Math.max(maxTokens, isReasoning ? 512 : maxTokens)
+      : isReasoning
+      ? Math.min(16384, Math.max(maxTokens + 3000, 10000))
+      : maxTokens;
   const skipTemp = /^openai\/o[134]/i.test(model);
 
   const attempt = async (useJsonFormat) => {
@@ -972,7 +984,7 @@ export default async function handler(req, res) {
     const t0 = Date.now();
     const report = {
       ok: false,
-      version: 'v27-openrouter-autodiscover',
+      version: 'v28-openrouter-chat-clean',
       activeEngine: null,
       openrouterConfigured: Boolean(orKey),
       latencyMs: null,
@@ -1000,18 +1012,18 @@ export default async function handler(req, res) {
       const reasoningTop = catalog.tiers.reasoning[0];
       const fastTop = catalog.tiers.fast[0];
 
-      // Test song song CẢ reasoningTop lẫn visionTop để chắc chắn 100% không dính 404!
+      // Test song song CẢ reasoningTop lẫn visionTop (maxTokens: 256 để model có bước suy luận vẫn trả chữ "OK" gọn!)
       const [probeReasoning, probeVision] = await Promise.all([
-        requestOpenRouterModel(orKey, reasoningTop, [{ text: 'Reply OK' }], false, {
-          timeoutMs: 14000,
-          maxTokens: 16,
+        requestOpenRouterModel(orKey, reasoningTop, [{ text: 'Reply with only the word OK.' }], false, {
+          timeoutMs: 16000,
+          maxTokens: 256,
           temperature: 0,
         }),
         visionTop === reasoningTop
           ? Promise.resolve({ ok: true, data: 'same-as-reasoning' })
-          : requestOpenRouterModel(orKey, visionTop, [{ text: 'Reply OK' }], false, {
-              timeoutMs: 14000,
-              maxTokens: 16,
+          : requestOpenRouterModel(orKey, visionTop, [{ text: 'Reply with only the word OK.' }], false, {
+              timeoutMs: 16000,
+              maxTokens: 256,
               temperature: 0,
             }),
       ]);
@@ -1110,7 +1122,7 @@ STRENGE REGELN:
       const { data: text, model, usage } = await callGeminiWithMeta({
         parts,
         expectJson: false,
-        maxTokens: 4500,
+        maxTokens: 6000,
         temperature: 0.05,
       });
       const cleanedText = String(text || '').trim();
