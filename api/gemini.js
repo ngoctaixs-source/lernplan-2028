@@ -1,53 +1,18 @@
 const ADMIN_EMAIL = 'ngoctaixs@gmail.com';
 
 // =============================================================================
-// 1. OPENROUTER ENGINE (ƯU TIÊN SỐ 1 — NẠP TRẢ TRƯỚC 5–10$, 1M CONTEXT, KHÔNG 413!)
-// Có thể ghi đè bất kỳ tầng nào qua biến môi trường trên Vercel nếu muốn đổi model sau này.
+// 1. OPENROUTER ENGINE — TỰ ĐỘNG DÒ LIVE MODEL ĐANG SỐNG (KHÔNG BAO GIỜ DÍNH 404!)
+// Tự đọc danh sách model thật từ https://openrouter.ai/api/v1/models (cache 30 phút),
+// tự phân 4 tầng (Vision / Reasoning / Strong / Fast) theo năng lực & giá hợp lý.
 // =============================================================================
-const OPENROUTER_VISION_MODELS = [
-  process.env.OPENROUTER_VISION_MODEL,
-  'google/gemini-2.5-flash',
-  'openai/gpt-4.1-mini',
-  'google/gemini-2.0-flash-001',
-].filter(Boolean);
-
-const OPENROUTER_REASONING_MODELS = [
-  process.env.OPENROUTER_REASONING_MODEL,
-  'google/gemini-2.5-pro',
-  'openai/o4-mini',
-  'anthropic/claude-3.7-sonnet',
-  'google/gemini-2.5-flash',
-].filter(Boolean);
-
-const OPENROUTER_STRONG_MODELS = [
-  process.env.OPENROUTER_STRONG_MODEL,
-  'google/gemini-2.5-flash',
-  'openai/gpt-4.1-mini',
-  'deepseek/deepseek-chat',
-].filter(Boolean);
-
-const OPENROUTER_FAST_MODELS = [
-  process.env.OPENROUTER_FAST_MODEL,
-  'google/gemini-2.5-flash-lite',
-  'google/gemini-2.5-flash',
-  'openai/gpt-4.1-mini',
-].filter(Boolean);
-
-// Bảng ước tính giá dự phòng ($ / 1 triệu token) phòng trường hợp nhà cung cấp không trả sẵn usage.cost
-const FALLBACK_COST_PER_1M = {
-  'google/gemini-2.5-pro': { in: 1.25, out: 10.0 },
-  'google/gemini-2.5-flash': { in: 0.3, out: 2.5 },
-  'google/gemini-2.5-flash-lite': { in: 0.1, out: 0.4 },
-  'google/gemini-2.0-flash-001': { in: 0.1, out: 0.4 },
-  'openai/o4-mini': { in: 1.1, out: 4.4 },
-  'openai/gpt-4.1-mini': { in: 0.4, out: 1.6 },
-  'anthropic/claude-3.7-sonnet': { in: 3.0, out: 15.0 },
-  'deepseek/deepseek-chat': { in: 0.27, out: 1.1 },
+const OPENROUTER_EMERGENCY_FALLBACK = {
+  vision: ['openai/gpt-4.1-mini', 'google/gemini-2.5-flash-lite', 'openai/gpt-4o-mini'],
+  reasoning: ['openai/gpt-4.1', 'openai/gpt-4.1-mini', 'google/gemini-2.5-flash-lite'],
+  strong: ['openai/gpt-4.1-mini', 'google/gemini-2.5-flash-lite', 'openai/gpt-4o-mini'],
+  fast: ['google/gemini-2.5-flash-lite', 'openai/gpt-4.1-mini', 'openai/gpt-4o-mini'],
 };
 
-// =============================================================================
-// 2. DỰ PHÒNG (KHI CHƯA GẮN OPENROUTER_API_KEY) — ĐÃ GỠ MODEL 404 (llama-3.3-70b-versatile)!
-// =============================================================================
+// Danh sách dự phòng (CHỈ dùng khi CHƯA gắn OPENROUTER_API_KEY)
 const GROQ_INSTANT_MODELS = [
   'llama-3.1-8b-instant',
   'meta-llama/llama-4-scout-17b-16e-instruct',
@@ -70,23 +35,11 @@ const GROQ_VISION_MODELS = [
 const OPENAI_REASONING_MODELS = ['o4-mini', 'gpt-4.1-mini'];
 const DEEPSEEK_REASONING_MODELS = ['deepseek-reasoner', 'deepseek-chat'];
 
-const GEMINI_REASONING_MODELS = [
-  'gemini-2.5-pro',
-  'gemini-2.5-flash',
-  'gemini-pro-latest',
-  'gemini-flash-latest',
-];
-const GEMINI_VISION_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-flash-latest',
-  'gemini-2.5-flash-lite',
-];
-const GEMINI_LITE_MODELS = [
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-flash',
-  'gemini-flash-lite-latest',
-];
+const GEMINI_REASONING_MODELS = ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-pro-latest', 'gemini-flash-latest'];
+const GEMINI_VISION_MODELS = ['gemini-2.5-flash', 'gemini-flash-latest', 'gemini-2.5-flash-lite'];
+const GEMINI_LITE_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-flash-lite-latest'];
 
+let cachedOpenRouterCatalog = { tiers: null, pricing: {}, totalLive: 0, at: 0 };
 let cachedGeminiModels = { models: null, at: 0 };
 let cachedGroqModels = { models: null, at: 0 };
 let groqVisionUnavailableUntil = 0;
@@ -112,10 +65,7 @@ async function verifyUser(req) {
 
   try {
     const res = await fetch(`${supabaseUrl}/auth/v1/user`, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        apikey: supabaseKey,
-      },
+      headers: { Authorization: `Bearer ${token}`, apikey: supabaseKey },
     });
     if (!res.ok) return null;
     return await res.json();
@@ -145,7 +95,7 @@ function estimateUsageCost(modelId, rawUsage) {
   let costUsd = typeof rawUsage?.cost === 'number' && !Number.isNaN(rawUsage.cost) ? rawUsage.cost : null;
   if (costUsd === null) {
     const cleanId = String(modelId || '').replace(/^openrouter\//i, '');
-    const rate = FALLBACK_COST_PER_1M[cleanId];
+    const rate = cachedOpenRouterCatalog.pricing[cleanId];
     if (rate) {
       costUsd = (promptTokens / 1e6) * rate.in + (completionTokens / 1e6) * rate.out;
     } else {
@@ -161,7 +111,7 @@ function estimateUsageCost(modelId, rawUsage) {
 }
 
 // =============================================================================
-// BỘ LÀM SẠCH OUTPUT MÁY CHỦ (GỠ THẺ HTML <u>, RÁC ONENOTE, CODE FENCE ```, LẪN NGÔN NGỮ)
+// BỘ LÀM SẠCH OUTPUT MÁY CHỦ (GỠ HTML <u>, RÁC ONENOTE, CODE FENCE, LẪN NGÔN NGỮ)
 // =============================================================================
 function sanitizeSectionMarkdown(raw = '', { isGerman = false } = {}) {
   let s = String(raw || '');
@@ -249,7 +199,7 @@ const IHK_GERMAN_LAW_ACCURACY_RULES = `VERBINDLICHE IHK-FACH-, STEUER-, RECHTS-,
    - **artistische Darbietungen** = *biểu diễn xiếc / tạp kỹ / nhào lộn* — **NIEMALS** "hài kịch"!
    - **MVStättV / VStättV (Versammlungsstättenverordnung — § 1, § 7, § 10):**
      * § 1 Anwendungsbereich: Versammlungsräume > 200 Besucher (oder mehrere Räume mit gemeinsamen Rettungswegen > 200), im Freien > 1.000 Besucher (mit Szenenflächen/Tribünen), Sportstadien > 5.000 Besucher.
-     * § 7 Rettungswege (lückensichere Fluchtwegbreiten: 1,20 m je 200 Personen im Gebäude, im Freien je 600 Personen; Mindestbreite 1,20 m) & § 10 Bestuhlung/Gänge — IMMER exakt nach Wortlaut der Verordnung trennen!
+     * § 7 Rettungswege (Fluchtwegbreiten: 1,20 m je 200 Personen im Gebäude, im Freien je 600 Personen; Mindestbreite 1,20 m) & § 10 Bestuhlung/Gänge — IMMER exakt nach Wortlaut der Verordnung trennen!
    - **Rollen bei § 50a EStG (Ausländersteuer) — NIEMALS VERTAUSCHEN:**
      * Ausländischer Künstler / Band = **Leistungserbringer** = **Gläubiger der Vergütung** = **Steuerschuldner** (người chịu thuế).
      * Deutscher Veranstalter / Eventagentur = **Leistungsempfänger** = **Schuldner der Vergütung** = **Auftraggeber** (NIEMALS "Arbeitgeber" bei selbstständigen Künstlern!) = verpflichtet zu Steuerabzug, Anmeldung & Abführung ans **Bundeszentralamt für Steuern (BZSt)** bis zum 10. des Folgemonats nach Quartalsende und **haftet** (§ 50a Abs. 5 S. 4 EStG).
@@ -272,9 +222,6 @@ const IHK_GERMAN_LAW_ACCURACY_RULES = `VERBINDLICHE IHK-FACH-, STEUER-, RECHTS-,
    - Kopiere NIEMALS seitenlange irrelevante Gesetzestext-Passagen (z. B. "Wirtschaftszone", "Festlandsockel", "Meeresboden", "künstliche Inseln"). Destilliere lange Gesetze auf die 100 % IHK-prüfungsrelevanten Kernregeln (ca. 120–420 Wörter pro Abschnitt).
    - Überspringe umgekehrt NIEMALS echte Lerninhalte, Praxisbeispiele, Situationen oder Aufgaben — decke alle Themenpunkte & Aufgaben ausgewogen (3 bis 9 saubere Abschnitte) ab!`;
 
-// =============================================================================
-// BỘ CHUYỂN ĐỔI PARTS -> OPENAI/OPENROUTER MESSAGES
-// =============================================================================
 function partsToOpenAIContent(parts) {
   const hasImages = parts.some((p) => p.inlineData?.data);
   if (!hasImages) {
@@ -283,24 +230,203 @@ function partsToOpenAIContent(parts) {
   return parts.map((p) => {
     if (p.inlineData?.data) {
       const mime = p.inlineData.mimeType || 'image/jpeg';
-      return {
-        type: 'image_url',
-        image_url: { url: `data:${mime};base64,${p.inlineData.data}` },
-      };
+      return { type: 'image_url', image_url: { url: `data:${mime};base64,${p.inlineData.data}` } };
     }
     return { type: 'text', text: p.text || '' };
   });
 }
 
 // =============================================================================
-// OPENROUTER ENGINE (CHÍNH — 1 KEY DUY NHẤT, PHÂN TẦNG THÔNG MINH, ĐẾM TIỀN CHÍNH XÁC)
+// OPENROUTER AUTO-DISCOVERY: TỰ DÒ DANH SÁCH MODEL ĐANG SỐNG THẬT TRÊN OPENROUTER!
+// Không bao giờ bị 404 vì OpenRouter khai tử model cũ nữa.
 // =============================================================================
+const OR_BLOCKED_MODEL_RE =
+  /:free|:extended|:nitro|:floor|:online|audio|tts|whisper|embed|moderation|guard|safeguard|imagen|image-preview|dall-e|flux|veo|sora|robotics|realtime|deep-research|codex|coder|translate|search-preview|nano-banana|openrouter\/auto|openrouter\/free/i;
+
+function scoreOpenRouterVision(m) {
+  const id = m.id.toLowerCase();
+  if (!m.supportsVision || m.contextLength < 64000) return -1;
+  if (m.inPrice > 2.2 || m.outPrice > 9.0) return -1;
+  let score = 50;
+  if (/^google\/gemini-3(\.\d+)?-flash(?!.*lite)/.test(id)) score = 140;
+  else if (/^google\/gemini-2\.5-flash(?!.*lite)/.test(id)) score = 132;
+  else if (/^openai\/gpt-4\.1-mini$/.test(id)) score = 128;
+  else if (/^openai\/gpt-5(\.\d+)?-mini$/.test(id)) score = 126;
+  else if (/^google\/gemini-3(\.\d+)?-flash-lite/.test(id)) score = 118;
+  else if (/^google\/gemini-2\.5-flash-lite/.test(id)) score = 115;
+  else if (/^openai\/gpt-4o-mini$/.test(id)) score = 110;
+  else if (/^anthropic\/claude-(?:haiku-4|4(\.\d+)?-haiku|3\.5-haiku)/.test(id)) score = 104;
+  else if (/^google\/gemini-.*flash/.test(id)) score = 98;
+  else if (/^openai\/gpt-4\.1$/.test(id)) score = 92;
+  else if (/^qwen\/qwen.*vl/.test(id)) score = 85;
+  else if (m.inPrice <= 0.8 && m.outPrice <= 3.0) score = 70;
+  // Ưu tiên tên gọn (bản chính thức hơn bản gắn ngày/beta)
+  if (/preview|beta|exp/.test(id)) score -= 4;
+  if (/-\d{4}-\d{2}-\d{2}|:\w+$/.test(id)) score -= 3;
+  return score;
+}
+
+function scoreOpenRouterReasoning(m) {
+  const id = m.id.toLowerCase();
+  if (m.contextLength < 64000) return -1;
+  // Khóa trần giá thông minh (<= $5 input, <= $20 output) để $10 dùng bền hàng trăm bài!
+  if (m.inPrice > 5.0 || m.outPrice > 20.0) return -1;
+  let score = 40;
+  if (/^google\/gemini-3(\.\d+)?-pro/.test(id)) score = 150;
+  else if (/^anthropic\/claude-sonnet-4(\.\d+)?$/.test(id) || /^anthropic\/claude-4(\.\d+)?-sonnet$/.test(id)) score = 146;
+  else if (/^openai\/gpt-5(\.\d+)?$/.test(id)) score = 144;
+  else if (/^google\/gemini-2\.5-pro/.test(id)) score = 140;
+  else if (/^openai\/gpt-4\.1$/.test(id)) score = 136;
+  else if (/^openai\/gpt-5(\.\d+)?-mini$/.test(id)) score = 132;
+  else if (/^openai\/o4-mini$/.test(id) || /^openai\/o3-mini$/.test(id)) score = 128;
+  else if (/^anthropic\/claude-3\.7-sonnet/.test(id) || /^anthropic\/claude-3\.5-sonnet/.test(id)) score = 124;
+  else if (/^google\/gemini-3(\.\d+)?-flash(?!.*lite)/.test(id)) score = 120;
+  else if (/^openai\/gpt-4\.1-mini$/.test(id)) score = 116;
+  else if (/^google\/gemini-2\.5-flash(?!.*lite)/.test(id)) score = 114;
+  else if (/^deepseek\/deepseek-(?:v3|chat|r1)/.test(id)) score = 108;
+  else if (/^anthropic\/claude-(?:haiku-4|4(\.\d+)?-haiku)/.test(id)) score = 104;
+  else if (/^google\/gemini-.*flash-lite/.test(id)) score = 90;
+  if (/preview|beta|exp/.test(id)) score -= 3;
+  if (/-\d{4}-\d{2}-\d{2}/.test(id)) score -= 4;
+  return score;
+}
+
+function scoreOpenRouterStrong(m) {
+  const id = m.id.toLowerCase();
+  if (m.contextLength < 64000) return -1;
+  if (m.inPrice > 1.8 || m.outPrice > 7.0) return -1;
+  let score = 45;
+  if (/^google\/gemini-3(\.\d+)?-flash(?!.*lite)/.test(id)) score = 145;
+  else if (/^google\/gemini-2\.5-flash(?!.*lite)/.test(id)) score = 140;
+  else if (/^openai\/gpt-4\.1-mini$/.test(id)) score = 136;
+  else if (/^openai\/gpt-5(\.\d+)?-mini$/.test(id)) score = 134;
+  else if (/^anthropic\/claude-(?:haiku-4|4(\.\d+)?-haiku)/.test(id)) score = 126;
+  else if (/^deepseek\/deepseek-(?:v3|chat)/.test(id)) score = 120;
+  else if (/^google\/gemini-3(\.\d+)?-flash-lite/.test(id)) score = 114;
+  else if (/^google\/gemini-2\.5-flash-lite/.test(id)) score = 110;
+  else if (/^openai\/gpt-4o-mini$/.test(id)) score = 104;
+  if (/preview|beta|exp/.test(id)) score -= 3;
+  if (/-\d{4}-\d{2}-\d{2}/.test(id)) score -= 4;
+  return score;
+}
+
+function scoreOpenRouterFast(m) {
+  const id = m.id.toLowerCase();
+  if (m.contextLength < 32000) return -1;
+  if (m.inPrice > 0.65 || m.outPrice > 2.6) return -1;
+  let score = 45;
+  if (/^google\/gemini-2\.5-flash-lite$/.test(id)) score = 145;
+  else if (/^google\/gemini-3(\.\d+)?-flash-lite/.test(id)) score = 142;
+  else if (/^openai\/gpt-4\.1-nano$/.test(id) || /^openai\/gpt-5(\.\d+)?-nano$/.test(id)) score = 132;
+  else if (/^openai\/gpt-4\.1-mini$/.test(id)) score = 126;
+  else if (/^google\/gemini-3(\.\d+)?-flash/.test(id)) score = 122;
+  else if (/^google\/gemini-2\.5-flash/.test(id)) score = 120;
+  else if (/^openai\/gpt-4o-mini$/.test(id)) score = 112;
+  else if (/^deepseek\/deepseek-(?:v3|chat)/.test(id)) score = 105;
+  if (/preview|beta|exp/.test(id)) score -= 3;
+  if (/-\d{4}-\d{2}-\d{2}/.test(id)) score -= 4;
+  return score;
+}
+
+async function discoverOpenRouterModels(orKey, forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && cachedOpenRouterCatalog.tiers && now - cachedOpenRouterCatalog.at < 30 * 60 * 1000) {
+    return cachedOpenRouterCatalog;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch('https://openrouter.ai/api/v1/models', {
+      headers: orKey ? { Authorization: `Bearer ${orKey}` } : {},
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = await res.json().catch(() => ({}));
+    const rawList = Array.isArray(json?.data) ? json.data : [];
+
+    const pricing = {};
+    const parsed = [];
+
+    for (const item of rawList) {
+      const id = String(item?.id || '').trim();
+      if (!id || OR_BLOCKED_MODEL_RE.test(id)) continue;
+
+      const inPrice = Number(item?.pricing?.prompt || 0) * 1e6;
+      const outPrice = Number(item?.pricing?.completion || 0) * 1e6;
+      if (!Number.isFinite(inPrice) || !Number.isFinite(outPrice)) continue;
+      // Bỏ model giá âm hoặc 0đ (tránh :free hay chết 429)
+      if (inPrice <= 0 && outPrice <= 0) continue;
+
+      const outMods = Array.isArray(item?.architecture?.output_modalities)
+        ? item.architecture.output_modalities
+        : ['text'];
+      if (!outMods.includes('text')) continue;
+      // Bỏ model sinh ảnh (text+image output)
+      if (outMods.includes('image') || outMods.includes('audio')) continue;
+
+      const inMods = Array.isArray(item?.architecture?.input_modalities) ? item.architecture.input_modalities : [];
+      const modStr = String(item?.architecture?.modality || '').toLowerCase();
+      const supportsVision = inMods.includes('image') || modStr.includes('image');
+      const contextLength = Number(item?.context_length || 0);
+
+      pricing[id] = { in: inPrice, out: outPrice };
+      parsed.push({ id, inPrice, outPrice, supportsVision, contextLength });
+    }
+
+    const pickTop = (scorer, envOverride, fallbackArr) => {
+      const ranked = parsed
+        .map((m) => ({ id: m.id, score: scorer(m), outPrice: m.outPrice }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score || a.outPrice - b.outPrice)
+        .map((x) => x.id);
+
+      const merged = [
+        ...(envOverride ? [envOverride.trim()] : []),
+        ...ranked.slice(0, 8),
+        ...fallbackArr,
+      ];
+      return Array.from(new Set(merged.filter(Boolean)));
+    };
+
+    const tiers = {
+      vision: pickTop(scoreOpenRouterVision, process.env.OPENROUTER_VISION_MODEL, OPENROUTER_EMERGENCY_FALLBACK.vision),
+      reasoning: pickTop(scoreOpenRouterReasoning, process.env.OPENROUTER_REASONING_MODEL, OPENROUTER_EMERGENCY_FALLBACK.reasoning),
+      strong: pickTop(scoreOpenRouterStrong, process.env.OPENROUTER_STRONG_MODEL, OPENROUTER_EMERGENCY_FALLBACK.strong),
+      fast: pickTop(scoreOpenRouterFast, process.env.OPENROUTER_FAST_MODEL, OPENROUTER_EMERGENCY_FALLBACK.fast),
+    };
+
+    cachedOpenRouterCatalog = { tiers, pricing, totalLive: parsed.length, at: now };
+    return cachedOpenRouterCatalog;
+  } catch {
+    clearTimeout(timer);
+    if (cachedOpenRouterCatalog.tiers) return cachedOpenRouterCatalog;
+    return {
+      tiers: {
+        vision: [process.env.OPENROUTER_VISION_MODEL, ...OPENROUTER_EMERGENCY_FALLBACK.vision].filter(Boolean),
+        reasoning: [process.env.OPENROUTER_REASONING_MODEL, ...OPENROUTER_EMERGENCY_FALLBACK.reasoning].filter(Boolean),
+        strong: [process.env.OPENROUTER_STRONG_MODEL, ...OPENROUTER_EMERGENCY_FALLBACK.strong].filter(Boolean),
+        fast: [process.env.OPENROUTER_FAST_MODEL, ...OPENROUTER_EMERGENCY_FALLBACK.fast].filter(Boolean),
+      },
+      pricing: {
+        'openai/gpt-4.1': { in: 2.0, out: 8.0 },
+        'openai/gpt-4.1-mini': { in: 0.4, out: 1.6 },
+        'google/gemini-2.5-flash-lite': { in: 0.1, out: 0.4 },
+        'openai/gpt-4o-mini': { in: 0.15, out: 0.6 },
+      },
+      totalLive: 0,
+      at: 0,
+    };
+  }
+}
+
 async function requestOpenRouterModel(
   orKey,
   model,
   parts,
   expectJson,
-  { timeoutMs = 52000, maxTokens = 12000, temperature = 0.2, chatMessages = null } = {}
+  { timeoutMs = 34000, maxTokens = 12000, temperature = 0.2, chatMessages = null } = {}
 ) {
   const url = 'https://openrouter.ai/api/v1/chat/completions';
   const messages =
@@ -313,8 +439,9 @@ async function requestOpenRouterModel(
           { role: 'user', content: partsToOpenAIContent(parts) },
         ];
 
-  const isReasoning = /o[134]-mini|gemini-2\.5-pro|deepseek-r1/i.test(model);
-  const effectiveMaxTokens = isReasoning ? Math.min(16384, Math.max(maxTokens + 3000, 10000)) : maxTokens;
+  const isReasoning = /(?:^|\/)(?:o[134]|gpt-5|deepseek-r1)|gemini-.*pro/i.test(model);
+  const effectiveMaxTokens = isReasoning ? Math.min(16384, Math.max(maxTokens + 2500, 10000)) : maxTokens;
+  const skipTemp = /^openai\/o[134]/i.test(model);
 
   const attempt = async (useJsonFormat) => {
     const controller = new AbortController();
@@ -325,7 +452,7 @@ async function requestOpenRouterModel(
         messages,
         max_tokens: effectiveMaxTokens,
         usage: { include: true },
-        ...(!/^openai\/o[134]/i.test(model) ? { temperature } : {}),
+        ...(!skipTemp ? { temperature } : {}),
         ...(useJsonFormat ? { response_format: { type: 'json_object' } } : {}),
       };
       const res = await fetch(url, {
@@ -364,7 +491,7 @@ async function requestOpenRouterModel(
 
   if (!res.ok) {
     const msg = data?.error?.message || `HTTP ${res.status}`;
-    if (res.status === 404) modelCooldown.set(`or:${model}`, Date.now() + 30 * 60 * 1000);
+    if (res.status === 404) modelCooldown.set(`or:${model}`, Date.now() + 60 * 60 * 1000);
     else if (res.status === 429) modelCooldown.set(`or:${model}`, Date.now() + 60 * 1000);
     else if (res.status === 503 || res.status === 502) modelCooldown.set(`or:${model}`, Date.now() + 25 * 1000);
     return { ok: false, status: res.status, error: `[OpenRouter/${model}] (${res.status}): ${msg}` };
@@ -407,13 +534,9 @@ async function callOpenRouter({
     chatMessages.some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === 'image_url'));
   const hasImages = hasImagesInParts || hasImagesInChat;
 
-  const preferred = hasImages
-    ? OPENROUTER_VISION_MODELS
-    : instant || fastPack
-    ? OPENROUTER_FAST_MODELS
-    : preferReasoning
-    ? OPENROUTER_REASONING_MODELS
-    : OPENROUTER_STRONG_MODELS;
+  const tierName = hasImages ? 'vision' : instant || fastPack ? 'fast' : preferReasoning ? 'reasoning' : 'strong';
+  const catalog = await discoverOpenRouterModels(orKey, false);
+  const preferred = catalog.tiers?.[tierName] || OPENROUTER_EMERGENCY_FALLBACK[tierName];
 
   const now = Date.now();
   const ready = preferred.filter((m) => (modelCooldown.get(`or:${m}`) || 0) <= now);
@@ -421,14 +544,16 @@ async function callOpenRouter({
   const order = [...ready, ...cooling];
 
   const errors = [];
-  const deadline = Date.now() + (instant ? 16000 : 54000);
+  const deadline = Date.now() + (instant ? 16000 : 52000);
+  let non404Attempts = 0;
 
-  for (const model of order.slice(0, 3)) {
+  for (const model of order.slice(0, 6)) {
     const remaining = deadline - Date.now();
-    if (remaining < 5000) break;
+    if (remaining < 5000 || non404Attempts >= 3) break;
 
+    const perCallTimeout = Math.min(instant ? 12000 : hasImages ? 26000 : 34000, remaining);
     const res = await requestOpenRouterModel(orKey, model, parts, expectJson, {
-      timeoutMs: Math.min(instant ? 12000 : 50000, remaining),
+      timeoutMs: perCallTimeout,
       maxTokens: instant ? Math.min(maxTokens, 800) : maxTokens,
       temperature: temperature !== null ? temperature : instant ? 0.1 : strictStrong || preferReasoning ? 0.1 : 0.25,
       chatMessages,
@@ -440,13 +565,17 @@ async function callOpenRouter({
     if (res.status === 402 || /insufficient credits|more credits/i.test(res.error)) {
       return { ok: false, errors, outOfCredits: true };
     }
+    // 404 chỉ tốn ~200ms -> không trừ vào lượt thử thực tế để đi thẳng tới model sống tiếp theo!
+    if (res.status !== 404) {
+      non404Attempts += 1;
+    }
   }
 
   return { ok: false, errors, outOfCredits: false };
 }
 
 // =============================================================================
-// GROQ ENGINE (DỰ PHÒNG — ĐÃ GỠ 404 & TÁCH RÕ 413 KHỎI 429)
+// GROQ / GEMINI / OPENAI / DEEPSEEK DỰ PHÒNG (CHỈ CHẠY KHI KHÔNG CÓ OPENROUTER_API_KEY)
 // =============================================================================
 async function discoverGroqModels(groqKey, forceRefresh = false) {
   const now = Date.now();
@@ -475,7 +604,7 @@ async function requestGroqModel(
   model,
   parts,
   expectJson,
-  { timeoutMs = 45000, maxTokens = 8000, temperature = 0.25, chatMessages = null } = {}
+  { timeoutMs = 42000, maxTokens = 8000, temperature = 0.25, chatMessages = null } = {}
 ) {
   const url = 'https://api.groq.com/openai/v1/chat/completions';
   const messages =
@@ -498,10 +627,7 @@ async function requestGroqModel(
     try {
       const res = await fetch(url, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${groqKey}`,
-        },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${groqKey}` },
         body: JSON.stringify({
           model,
           messages,
@@ -521,29 +647,11 @@ async function requestGroqModel(
   };
 
   let { res, data, netErr } = await attempt(expectJson, initialMaxTokens);
-  if (netErr) {
-    return { ok: false, status: 0, error: `[Groq/${model}] Lỗi mạng/timeout: ${netErr.message}` };
-  }
-
-  if (
-    !res.ok &&
-    res.status === 400 &&
-    initialMaxTokens > maxTokens &&
-    /max_tokens|max_completion_tokens|context|exceeds/i.test(data?.error?.message || '')
-  ) {
-    const retryTok = await attempt(expectJson, Math.min(8000, maxTokens));
-    if (retryTok.netErr) {
-      return { ok: false, status: 0, error: `[Groq/${model}] Lỗi mạng/timeout: ${retryTok.netErr.message}` };
-    }
-    res = retryTok.res;
-    data = retryTok.data;
-  }
+  if (netErr) return { ok: false, status: 0, error: `[Groq/${model}] Lỗi mạng/timeout: ${netErr.message}` };
 
   if (!res.ok && res.status === 400 && expectJson && /json|response_format/i.test(data?.error?.message || '')) {
     const retry = await attempt(false, Math.min(8000, maxTokens));
-    if (retry.netErr) {
-      return { ok: false, status: 0, error: `[Groq/${model}] Lỗi mạng/timeout: ${retry.netErr.message}` };
-    }
+    if (retry.netErr) return { ok: false, status: 0, error: `[Groq/${model}] Lỗi mạng/timeout: ${retry.netErr.message}` };
     res = retry.res;
     data = retry.data;
   }
@@ -552,55 +660,18 @@ async function requestGroqModel(
     const msg = data?.error?.message || `HTTP ${res.status}`;
     if (res.status === 404) modelCooldown.set(`groq:${model}`, Date.now() + 30 * 60 * 1000);
     else if (res.status === 429) modelCooldown.set(`groq:${model}`, Date.now() + 2 * 60 * 1000);
-    else if (res.status === 503) modelCooldown.set(`groq:${model}`, Date.now() + 30 * 1000);
     return { ok: false, status: res.status, error: `[Groq/${model}] (${res.status}): ${msg}` };
   }
 
   const text = (data?.choices?.[0]?.message?.content || '').trim();
   const usage = estimateUsageCost(`groq/${model}`, data?.usage);
-  if (!text) {
-    return { ok: false, status: 200, error: `[Groq/${model}] Trả về nội dung trống.` };
-  }
-
+  if (!text) return { ok: false, status: 200, error: `[Groq/${model}] Trả về nội dung trống.` };
   if (!expectJson) return { ok: true, data: text, model: `groq/${model}`, usage };
-
   try {
     return { ok: true, data: JSON.parse(cleanJsonString(text)), model: `groq/${model}`, usage };
   } catch {
     return { ok: false, status: 200, error: `[Groq/${model}] JSON chưa chuẩn hoặc bị cắt.` };
   }
-}
-
-function rankDiscoveredGroqModels(ids = [], { strictStrong = false, hasImages = false, instant = false } = {}) {
-  const clean = (ids || []).filter((id) => typeof id === 'string' && id.trim());
-  if (!clean.length) return [];
-
-  if (hasImages) {
-    return clean.filter((id) => /vision|maverick|scout|llama-4|multimodal|vl/i.test(id));
-  }
-  if (instant) {
-    return [...clean].sort((a, b) => {
-      const score = (m) => (/instant|8b|mini|small/i.test(m) ? 30 : /scout|20b|17b/i.test(m) ? 20 : 10);
-      return score(b) - score(a);
-    });
-  }
-
-  const scoreStrong = (m) => {
-    const lo = m.toLowerCase();
-    if (/405b|120b|kimi|deepseek-r1|reasoning/i.test(lo)) return 100;
-    if (/70b|maverick/i.test(lo)) return 90;
-    if (/qwen|32b|27b|compound/i.test(lo)) return 80;
-    if (/20b|17b|scout/i.test(lo)) return 60;
-    if (/8b|instant|3b|1b/i.test(lo)) return 10;
-    return 50;
-  };
-
-  let candidates = [...clean].sort((a, b) => scoreStrong(b) - scoreStrong(a));
-  if (strictStrong) {
-    const bigOnes = candidates.filter((m) => scoreStrong(m) >= 60);
-    if (bigOnes.length > 0) candidates = bigOnes;
-  }
-  return candidates;
 }
 
 async function callGroq({
@@ -615,16 +686,13 @@ async function callGroq({
   const groqKey = (process.env.GROQ_API_KEY || '').trim();
   if (!groqKey) return { ok: false, errors: [], availableModels: [] };
 
-  const hasImagesInParts = Array.isArray(parts) && parts.some((p) => p.inlineData?.data);
-  const hasImagesInChat =
-    Array.isArray(chatMessages) &&
-    chatMessages.some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === 'image_url'));
-  const hasImages = hasImagesInParts || hasImagesInChat;
+  const hasImages =
+    (Array.isArray(parts) && parts.some((p) => p.inlineData?.data)) ||
+    (Array.isArray(chatMessages) &&
+      chatMessages.some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === 'image_url')));
 
   const now = Date.now();
-  if (hasImages && groqVisionUnavailableUntil > now) {
-    return { ok: false, errors: [], availableModels: [] };
-  }
+  if (hasImages && groqVisionUnavailableUntil > now) return { ok: false, errors: [], availableModels: [] };
 
   const preferred = hasImages
     ? GROQ_VISION_MODELS
@@ -634,84 +702,30 @@ async function callGroq({
     ? GROQ_STRONG_MODELS
     : GROQ_TEXT_MODELS;
 
-  const ready = preferred.filter((m) => (modelCooldown.get(`groq:${m}`) || 0) <= now);
-  const cooling = preferred.filter((m) => (modelCooldown.get(`groq:${m}`) || 0) > now);
-  const primaryOrder = [...ready, ...cooling];
+  const order = [
+    ...preferred.filter((m) => (modelCooldown.get(`groq:${m}`) || 0) <= now),
+    ...preferred.filter((m) => (modelCooldown.get(`groq:${m}`) || 0) > now),
+  ];
 
   const reqOpts = {
-    timeoutMs: instant ? 10000 : 45000,
+    timeoutMs: instant ? 10000 : 40000,
     maxTokens: instant ? Math.min(maxTokens, 750) : Math.min(maxTokens, 8000),
     temperature: temperature !== null ? temperature : instant ? 0.1 : strictStrong ? 0.1 : 0.25,
     chatMessages,
   };
 
   const errors = [];
-  const tried = new Set();
-
-  for (const model of primaryOrder.slice(0, 3)) {
-    tried.add(model);
+  for (const model of order.slice(0, 3)) {
     const res = await requestGroqModel(groqKey, model, parts, expectJson, reqOpts);
     if (res.ok) return { ok: true, data: res.data, model: res.model, usage: res.usage };
     errors.push(res.error);
   }
-
-  const hit404 = errors.some((e) => /\(404\)|does not exist|do not have access/i.test(e));
-  let discovered = [];
-  if (hit404) {
-    discovered = await discoverGroqModels(groqKey, true);
-    const ranked = rankDiscoveredGroqModels(
-      discovered.filter((m) => !tried.has(m)),
-      { strictStrong, hasImages, instant }
-    );
-    if (hasImages && ranked.length === 0) {
-      groqVisionUnavailableUntil = Date.now() + 30 * 60 * 1000;
-    }
-    for (const model of ranked.slice(0, 2)) {
-      const res = await requestGroqModel(groqKey, model, parts, expectJson, reqOpts);
-      if (res.ok) return { ok: true, data: res.data, model: res.model, usage: res.usage };
-      errors.push(res.error);
-    }
-  }
-
-  return { ok: false, errors, availableModels: discovered };
-}
-
-// =============================================================================
-// GEMINI DIRECT ENGINE (DỰ PHÒNG)
-// =============================================================================
-async function discoverGeminiModels(apiKey, forceRefresh = false) {
-  const now = Date.now();
-  if (!forceRefresh && cachedGeminiModels.models && now - cachedGeminiModels.at < 10 * 60 * 1000) {
-    return cachedGeminiModels.models;
-  }
-  try {
-    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', {
-      headers: { 'X-goog-api-key': apiKey },
-    });
-    if (!res.ok) return [];
-    const data = await res.json().catch(() => ({}));
-    const blockedPattern =
-      /embedding|imagen|image|veo|tts|audio|robotics|omni|live|computer-use|deep-research|aqa|bison|gecko|learnlm|nano/i;
-    const allNames = (data.models || [])
-      .filter(
-        (m) =>
-          Array.isArray(m.supportedGenerationMethods) &&
-          m.supportedGenerationMethods.includes('generateContent') &&
-          typeof m.name === 'string' &&
-          !blockedPattern.test(m.name.replace(/^models\//, ''))
-      )
-      .map((m) => m.name.replace(/^models\//, ''));
-    cachedGeminiModels = { models: allNames, at: now };
-    return allNames;
-  } catch {
-    return [];
-  }
+  return { ok: false, errors, availableModels: [] };
 }
 
 function openAIChatToGeminiBody(chatMessages, isGemma) {
   let systemText = '';
   const contents = [];
-
   for (const m of chatMessages) {
     if (m.role === 'system') {
       systemText += (systemText ? '\n\n' : '') + (typeof m.content === 'string' ? m.content : '');
@@ -724,16 +738,13 @@ function openAIChatToGeminiBody(chatMessages, isGemma) {
         if (item.type === 'image_url' && item.image_url?.url) {
           const match = String(item.image_url.url).match(/^data:([^;]+);base64,(.+)$/);
           if (match) parts.push({ inlineData: { mimeType: match[1], data: match[2] } });
-        } else if (item.text) {
-          parts.push({ text: item.text });
-        }
+        } else if (item.text) parts.push({ text: item.text });
       }
     } else if (typeof m.content === 'string' && m.content.trim()) {
       parts.push({ text: m.content });
     }
     if (parts.length > 0) contents.push({ role, parts });
   }
-
   if (systemText) {
     if (isGemma && contents.length > 0 && contents[0].role === 'user') {
       contents[0].parts.unshift({ text: `[SYSTEM INSTRUCTION]\n${systemText}\n\n` });
@@ -744,7 +755,7 @@ function openAIChatToGeminiBody(chatMessages, isGemma) {
   return { contents };
 }
 
-async function requestGeminiModel(apiKey, model, parts, expectJson, timeoutMs = 45000, chatMessages = null, temperature = 0.25) {
+async function requestGeminiModel(apiKey, model, parts, expectJson, timeoutMs = 35000, chatMessages = null, temperature = 0.25) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   const isGemma = /^gemma/i.test(model);
   const basePayload =
@@ -763,7 +774,6 @@ async function requestGeminiModel(apiKey, model, parts, expectJson, timeoutMs = 
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-
   let response;
   try {
     response = await fetch(url, {
@@ -783,7 +793,6 @@ async function requestGeminiModel(apiKey, model, parts, expectJson, timeoutMs = 
     const msg = data?.error?.message || `HTTP ${response.status}`;
     if (response.status === 404) modelCooldown.set(model, Date.now() + 30 * 60 * 1000);
     else if (response.status === 429) modelCooldown.set(model, Date.now() + 5 * 60 * 1000);
-    else if (response.status === 503) modelCooldown.set(model, Date.now() + 45 * 1000);
     return { ok: false, status: response.status, error: `[${model}] (${response.status}): ${msg}` };
   }
 
@@ -797,7 +806,6 @@ async function requestGeminiModel(apiKey, model, parts, expectJson, timeoutMs = 
     total_tokens: data?.usageMetadata?.totalTokenCount || 0,
     cost: 0,
   });
-
   if (!text) return { ok: false, status: 200, error: `[${model}] Trả về nội dung trống.` };
   if (!expectJson) return { ok: true, data: text, model, usage };
   try {
@@ -807,9 +815,6 @@ async function requestGeminiModel(apiKey, model, parts, expectJson, timeoutMs = 
   }
 }
 
-// =============================================================================
-// BỘ NHẬN DIỆN THÔNG MINH: CHỈ BẬT MODEL SUY LUẬN CAO (PRO/o4-mini) KHI CẦN TOÁN/LUẬT KHÓ
-// =============================================================================
 function isMathOrAccountingContent(text = '', subjectHint = '') {
   const sub = String(subjectHint || '').toLowerCase();
   const body = String(text || '');
@@ -818,213 +823,10 @@ function isMathOrAccountingContent(text = '', subjectHint = '') {
   }
   const strongAccountingRe =
     /\b(bilanz|guv|t-konto|t-konten|buchungssatz|buchungssätze|soll\s+an\s+haben|deckungsgrad|anlagendeckung|liquidität|cash\s*ratio|quick\s*ratio|rentabilität|deckungsbeitrag|break-even|gewinnrücklage|abschreibung|afa|umsatzsteuer|vorsteuer|ausländersteuer|§\s*50a|steuerabzug|solidaritätszuschlag|pauschalbesteuerung|bruttohonorar|nettohonorar|freigrenze|dreisatz|zinsrechnung|tilgung|bemessungsgrundlage|verwerterabgabe|bundeszuschuss|handelskalkulation|zuschlagskalkulation|preiselastizität|terminplanung|netzplan|mvstättv|vstättv)\b/i;
-  if (strongAccountingRe.test(body)) {
-    return true;
-  }
+  if (strongAccountingRe.test(body)) return true;
   const calcTaskRe = /\b(berechnen\s+sie|ermitteln\s+sie|rechenweg|formel|casio|t-konto|saldo|netto|brutto|prozent|€|eur)\b/i;
   const numberMatches = body.match(/\d[\d.,]*\s*(?:€|%|mio\.?|tsd\.?|stk\.?|stück)/gi) || [];
   return calcTaskRe.test(body) && numberMatches.length >= 2;
-}
-
-// =============================================================================
-// PAID ENGINE DỰ PHÒNG: OPENAI & DEEPSEEK DIRECT
-// =============================================================================
-async function requestOpenAIModel(
-  openaiKey,
-  model,
-  parts,
-  expectJson,
-  { timeoutMs = 52000, maxTokens = 8000, temperature = 0.2, chatMessages = null } = {}
-) {
-  const url = 'https://api.openai.com/v1/chat/completions';
-  const isReasoningModel = /^o[134]|^gpt-5/i.test(model);
-  const messages =
-    Array.isArray(chatMessages) && chatMessages.length > 0
-      ? chatMessages
-      : [
-          ...(expectJson
-            ? [{ role: 'system', content: 'Respond with valid JSON only. No markdown fences or extra text.' }]
-            : []),
-          { role: 'user', content: partsToOpenAIContent(parts) },
-        ];
-
-  const buildBody = (useJsonFormat) => {
-    const payload = {
-      model,
-      messages,
-      ...(useJsonFormat ? { response_format: { type: 'json_object' } } : {}),
-    };
-    if (isReasoningModel) {
-      payload.max_completion_tokens = Math.min(16000, Math.max(maxTokens + 4500, 10000));
-      payload.reasoning_effort = 'medium';
-    } else {
-      payload.max_completion_tokens = maxTokens;
-      payload.temperature = temperature;
-    }
-    return payload;
-  };
-
-  const attempt = async (useJsonFormat) => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openaiKey}` },
-        body: JSON.stringify(buildBody(useJsonFormat)),
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-      const data = await res.json().catch(() => ({}));
-      return { res, data };
-    } catch (err) {
-      clearTimeout(timer);
-      return { netErr: err };
-    }
-  };
-
-  let { res, data, netErr } = await attempt(expectJson);
-  if (netErr) return { ok: false, error: `[OpenAI/${model}] Lỗi mạng/timeout: ${netErr.message}` };
-  if (!res.ok && res.status === 400 && expectJson && /json|response_format|reasoning_effort/i.test(data?.error?.message || '')) {
-    const retry = await attempt(false);
-    if (retry.netErr) return { ok: false, error: `[OpenAI/${model}] Lỗi mạng/timeout: ${retry.netErr.message}` };
-    res = retry.res;
-    data = retry.data;
-  }
-  if (!res.ok) {
-    const msg = data?.error?.message || `HTTP ${res.status}`;
-    if (res.status === 404) modelCooldown.set(`openai:${model}`, Date.now() + 30 * 60 * 1000);
-    else if (res.status === 429) modelCooldown.set(`openai:${model}`, Date.now() + 2 * 60 * 1000);
-    return { ok: false, error: `[OpenAI/${model}] (${res.status}): ${msg}` };
-  }
-  const text = (data?.choices?.[0]?.message?.content || '').trim();
-  const usage = estimateUsageCost(`openai/${model}`, data?.usage);
-  if (!text) return { ok: false, error: `[OpenAI/${model}] Trả về nội dung trống.` };
-  if (!expectJson) return { ok: true, data: text, model: `openai/${model}`, usage };
-  try {
-    return { ok: true, data: JSON.parse(cleanJsonString(text)), model: `openai/${model}`, usage };
-  } catch {
-    return { ok: false, error: `[OpenAI/${model}] JSON chưa chuẩn hoặc bị cắt.` };
-  }
-}
-
-async function callOpenAI({ parts = [], chatMessages = null, expectJson = true, maxTokens = 8000, temperature = 0.2 }) {
-  const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
-  if (!openaiKey) return { ok: false, errors: [] };
-  const now = Date.now();
-  const order = [
-    ...OPENAI_REASONING_MODELS.filter((m) => (modelCooldown.get(`openai:${m}`) || 0) <= now),
-    ...OPENAI_REASONING_MODELS.filter((m) => (modelCooldown.get(`openai:${m}`) || 0) > now),
-  ];
-  const errors = [];
-  for (const model of order) {
-    const res = await requestOpenAIModel(openaiKey, model, parts, expectJson, {
-      timeoutMs: 52000,
-      maxTokens,
-      temperature: temperature !== null ? temperature : 0.2,
-      chatMessages,
-    });
-    if (res.ok) return { ok: true, data: res.data, model: res.model, usage: res.usage };
-    errors.push(res.error);
-  }
-  return { ok: false, errors };
-}
-
-function flattenChatForDeepSeek(messages) {
-  const out = [];
-  for (const m of messages) {
-    const text = Array.isArray(m.content)
-      ? m.content.map((c) => (c.type === 'text' ? c.text || '' : '[Ảnh đính kèm]')).join('\n').trim()
-      : String(m.content || '').trim();
-    if (!text) continue;
-    if (out.length > 0 && out[out.length - 1].role === m.role) out[out.length - 1].content += `\n\n${text}`;
-    else out.push({ role: m.role, content: text });
-  }
-  return out;
-}
-
-async function requestDeepSeekModel(
-  dsKey,
-  model,
-  parts,
-  expectJson,
-  { timeoutMs = 52000, maxTokens = 8000, temperature = 0.2, chatMessages = null } = {}
-) {
-  const url = 'https://api.deepseek.com/chat/completions';
-  const isReasoner = /reasoner/i.test(model);
-  const rawMessages =
-    Array.isArray(chatMessages) && chatMessages.length > 0
-      ? chatMessages
-      : [
-          ...(expectJson
-            ? [{ role: 'system', content: 'Respond with valid JSON only. No markdown fences or extra text.' }]
-            : []),
-          { role: 'user', content: parts.map((p) => p.text || '').join('\n\n') },
-        ];
-  const messages = flattenChatForDeepSeek(rawMessages);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${dsKey}` },
-      body: JSON.stringify({
-        model,
-        messages,
-        max_tokens: Math.min(8000, maxTokens),
-        ...(!isReasoner ? { temperature } : {}),
-        ...(expectJson && !isReasoner ? { response_format: { type: 'json_object' } } : {}),
-      }),
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const msg = data?.error?.message || `HTTP ${res.status}`;
-      if (res.status === 429 || res.status === 402) modelCooldown.set(`ds:${model}`, Date.now() + 3 * 60 * 1000);
-      return { ok: false, error: `[DeepSeek/${model}] (${res.status}): ${msg}` };
-    }
-    const text = (data?.choices?.[0]?.message?.content || '').trim();
-    const usage = estimateUsageCost(`deepseek/${model}`, data?.usage);
-    if (!text) return { ok: false, error: `[DeepSeek/${model}] Trả về nội dung trống.` };
-    if (!expectJson) return { ok: true, data: text, model: `deepseek/${model}`, usage };
-    try {
-      return { ok: true, data: JSON.parse(cleanJsonString(text)), model: `deepseek/${model}`, usage };
-    } catch {
-      return { ok: false, error: `[DeepSeek/${model}] JSON chưa chuẩn hoặc bị cắt.` };
-    }
-  } catch (err) {
-    clearTimeout(timer);
-    return { ok: false, error: `[DeepSeek/${model}] Lỗi mạng/timeout: ${err.message}` };
-  }
-}
-
-async function callDeepSeek({ parts = [], chatMessages = null, expectJson = true, maxTokens = 8000, temperature = 0.2 }) {
-  const dsKey = (process.env.DEEPSEEK_API_KEY || '').trim();
-  if (!dsKey) return { ok: false, errors: [] };
-  const hasImages =
-    (Array.isArray(parts) && parts.some((p) => p.inlineData?.data)) ||
-    (Array.isArray(chatMessages) &&
-      chatMessages.some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === 'image_url')));
-  if (hasImages) return { ok: false, errors: [] };
-
-  const now = Date.now();
-  const order = [
-    ...DEEPSEEK_REASONING_MODELS.filter((m) => (modelCooldown.get(`ds:${m}`) || 0) <= now),
-    ...DEEPSEEK_REASONING_MODELS.filter((m) => (modelCooldown.get(`ds:${m}`) || 0) > now),
-  ];
-  const errors = [];
-  for (const model of order) {
-    const res = await requestDeepSeekModel(dsKey, model, parts, expectJson, {
-      timeoutMs: 52000,
-      maxTokens,
-      temperature: temperature !== null ? temperature : 0.2,
-      chatMessages,
-    });
-    if (res.ok) return { ok: true, data: res.data, model: res.model, usage: res.usage };
-    errors.push(res.error);
-  }
-  return { ok: false, errors };
 }
 
 function attachModelMeta(data, modelName, usage = null) {
@@ -1035,7 +837,8 @@ function attachModelMeta(data, modelName, usage = null) {
 }
 
 // =============================================================================
-// BỘ ĐIỀU PHỐI TRUNG TÂM: OPENROUTER (#1) -> OPENAI/DEEPSEEK -> GEMINI -> GROQ
+// BỘ ĐIỀU PHỐI TRUNG TÂM:
+// Khi đã có OPENROUTER_API_KEY -> CHẠY ĐỘC QUYỀN OPENROUTER LIVE (không treo 90s rơi về Groq/Gemini lỗi!)
 // =============================================================================
 async function callGeminiWithMeta({
   parts = [],
@@ -1049,17 +852,15 @@ async function callGeminiWithMeta({
   temperature = null,
 }) {
   const orKey = (process.env.OPENROUTER_API_KEY || '').trim();
-  const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
-  const dsKey = (process.env.DEEPSEEK_API_KEY || '').trim();
   const groqKey = (process.env.GROQ_API_KEY || '').trim();
   const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
   const errorLog = [];
 
-  if (!orKey && !openaiKey && !dsKey && !groqKey && !geminiKey) {
-    throw new Error('Thiếu API Key trên Vercel. Hãy thêm OPENROUTER_API_KEY (khuyên dùng) hoặc GROQ_API_KEY / GEMINI_API_KEY.');
+  if (!orKey && !groqKey && !geminiKey) {
+    throw new Error('Thiếu API Key trên Vercel. Hãy thêm OPENROUTER_API_KEY.');
   }
 
-  // 0. ƯU TIÊN TUYỆT ĐỐI: OPENROUTER (1 Key duy nhất, ngữ cảnh 1M token, phân tầng giá rẻ -> Pro chuẩn xác)
+  // 0. ĐÃ CÓ OPENROUTER -> CHẠY THẲNG OPENROUTER LIVE (NHANH, KHÔNG TREO RƠI VỀ GROQ 413 / GEMINI TIMEOUT!)
   if (orKey) {
     const orRes = await callOpenRouter({
       parts,
@@ -1082,24 +883,15 @@ async function callGeminiWithMeta({
       creditErr.statusCode = 402;
       throw creditErr;
     }
-    errorLog.push(...orRes.errors);
+    // Báo thẳng lỗi OpenRouter ngay lập tức (không lãng phí 90s thử sang Groq Free 8K TPM!)
+    const detail = orRes.errors.slice(0, 3).join(' | ');
+    const isRateLimit = /\(429\)|rate.?limit|too many requests/i.test(detail);
+    const err = new Error(`OpenRouter tạm lỗi: ${detail}`);
+    if (isRateLimit) err.statusCode = 429;
+    throw err;
   }
 
-  // 1. Direct OpenAI / DeepSeek nếu có cấu hình riêng
-  if (preferReasoning && !instant) {
-    if (openaiKey) {
-      const oaiRes = await callOpenAI({ parts, chatMessages, expectJson, maxTokens, temperature });
-      if (oaiRes.ok) return { data: oaiRes.data, model: oaiRes.model, usage: oaiRes.usage };
-      errorLog.push(...oaiRes.errors);
-    }
-    if (dsKey) {
-      const dsRes = await callDeepSeek({ parts, chatMessages, expectJson, maxTokens, temperature });
-      if (dsRes.ok) return { data: dsRes.data, model: dsRes.model, usage: dsRes.usage };
-      errorLog.push(...dsRes.errors);
-    }
-  }
-
-  // 2. Gemini Direct (ưu tiên trước Groq cho ảnh & bài dài vì Gemini không bị kẹt 8K TPM!)
+  // 1. DỰ PHÒNG (CHỈ CHẠY KHI KHÔNG CÓ OPENROUTER_API_KEY)
   const hasImages =
     (Array.isArray(parts) && parts.some((p) => p.inlineData?.data)) ||
     (Array.isArray(chatMessages) &&
@@ -1107,36 +899,19 @@ async function callGeminiWithMeta({
 
   if (geminiKey) {
     const useStrongGemini = strictStrong || preferReasoning;
-    const preferred = hasImages
-      ? GEMINI_VISION_MODELS
-      : useStrongGemini
-      ? GEMINI_REASONING_MODELS
-      : GEMINI_LITE_MODELS;
+    const preferred = hasImages ? GEMINI_VISION_MODELS : useStrongGemini ? GEMINI_REASONING_MODELS : GEMINI_LITE_MODELS;
     const now = Date.now();
-    const orderedToTry = [
+    const order = [
       ...preferred.filter((m) => (modelCooldown.get(m) || 0) <= now),
       ...preferred.filter((m) => (modelCooldown.get(m) || 0) > now),
     ];
-    const gemTemp = temperature !== null ? temperature : instant ? 0.1 : useStrongGemini ? 0.1 : 0.25;
-    const deadline = Date.now() + (instant ? 15000 : 46000);
-    for (const model of orderedToTry.slice(0, instant ? 2 : 3)) {
-      const remaining = deadline - Date.now();
-      if (remaining < 4500) break;
-      const res = await requestGeminiModel(
-        geminiKey,
-        model,
-        parts,
-        expectJson,
-        Math.min(hasImages ? 22000 : 28000, remaining),
-        chatMessages,
-        gemTemp
-      );
+    for (const model of order.slice(0, 2)) {
+      const res = await requestGeminiModel(geminiKey, model, parts, expectJson, 26000, chatMessages, temperature ?? 0.2);
       if (res.ok) return { data: res.data, model: `gemini/${res.model}`, usage: res.usage };
       errorLog.push(res.error);
     }
   }
 
-  // 3. Groq dự phòng cuối cùng (chú ý giới hạn 8K TPM trên gói Free!)
   if (groqKey) {
     const groqRes = await callGroq({
       parts,
@@ -1151,23 +926,15 @@ async function callGeminiWithMeta({
     errorLog.push(...groqRes.errors);
   }
 
-  // Phân loại lỗi CHÍNH XÁC: tuyệt đối KHÔNG gắn nhầm 413 (Request Too Large) thành 429!
   const detail = errorLog.slice(0, 3).join(' | ');
   const isTooLarge = /\(413\)|request too large|context_length_exceeded/i.test(detail);
-  const isOutOfCredits = /\(402\)|insufficient credits/i.test(detail);
-  const isRateLimit = !isTooLarge && !isOutOfCredits && /\(429\)|rate.?limit|too many requests|requests per/i.test(detail);
-
+  const isRateLimit = !isTooLarge && /\(429\)|rate.?limit|too many requests/i.test(detail);
   const err = new Error(
     isTooLarge
-      ? `Gói tin vượt quá trần token của Groq Free (413 Request Too Large). Hãy thêm OPENROUTER_API_KEY trên Vercel để mở khóa 1.000.000 token không bao giờ lỗi 413! Chi tiết: ${detail}`
-      : isOutOfCredits
-      ? `Tài khoản AI trả phí tạm hết số dư (402). Chi tiết: ${detail}`
-      : isRateLimit
-      ? `AI đang chạm giới hạn tốc độ tạm thời (429). Chi tiết: ${detail}`
+      ? `Gói tin vượt trần Groq Free (413). Chi tiết: ${detail}`
       : `Không gọi được AI. Chi tiết: ${detail}`
   );
   if (isTooLarge) err.statusCode = 413;
-  else if (isOutOfCredits) err.statusCode = 402;
   else if (isRateLimit) err.statusCode = 429;
   throw err;
 }
@@ -1197,89 +964,80 @@ async function fallbackQuickTranslate(text, sl = 'de', tl = 'vi') {
 export default async function handler(req, res) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
 
-  // Health-check: mở https://lernplan-2028.vercel.app/api/gemini để kiểm tra OpenRouter + số dư credit!
+  // Health-check TRUNG THỰC: tự dò danh sách sống trên OpenRouter + kiểm chứng thật CẢ Reasoning lẫn Vision!
   if (req.method === 'GET') {
     const orKey = (process.env.OPENROUTER_API_KEY || '').trim();
-    const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
-    const dsKey = (process.env.DEEPSEEK_API_KEY || '').trim();
     const groqKey = (process.env.GROQ_API_KEY || '').trim();
     const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
     const t0 = Date.now();
     const report = {
       ok: false,
-      version: 'v26-openrouter-3phase',
+      version: 'v27-openrouter-autodiscover',
       activeEngine: null,
       openrouterConfigured: Boolean(orKey),
-      openaiConfigured: Boolean(openaiKey),
-      deepseekConfigured: Boolean(dsKey),
-      groqConfigured: Boolean(groqKey),
-      geminiConfigured: Boolean(geminiKey),
       latencyMs: null,
     };
 
     if (orKey) {
       let credits = null;
-      try {
-        const crRes = await fetch('https://openrouter.ai/api/v1/credits', {
-          headers: { Authorization: `Bearer ${orKey}` },
-        });
-        if (crRes.ok) {
-          const crJson = await crRes.json().catch(() => ({}));
-          const total = Number(crJson?.data?.total_credits ?? 0);
-          const used = Number(crJson?.data?.total_usage ?? 0);
-          credits = {
-            total_usd: Number(total.toFixed(4)),
-            used_usd: Number(used.toFixed(4)),
-            remaining_usd: Number((total - used).toFixed(4)),
-          };
-        }
-      } catch {
-        // ignore
+      const [crRes, catalog] = await Promise.all([
+        fetch('https://openrouter.ai/api/v1/credits', { headers: { Authorization: `Bearer ${orKey}` } }).catch(() => null),
+        discoverOpenRouterModels(orKey, true),
+      ]);
+      if (crRes && crRes.ok) {
+        const crJson = await crRes.json().catch(() => ({}));
+        const total = Number(crJson?.data?.total_credits ?? 0);
+        const used = Number(crJson?.data?.total_usage ?? 0);
+        credits = {
+          total_usd: Number(total.toFixed(4)),
+          used_usd: Number(used.toFixed(4)),
+          remaining_usd: Number((total - used).toFixed(4)),
+        };
       }
-      const probe = await requestOpenRouterModel(orKey, OPENROUTER_FAST_MODELS[0], [{ text: 'Reply OK' }], false, {
-        timeoutMs: 12000,
-        maxTokens: 12,
-        temperature: 0,
-      });
-      report.latencyMs = Date.now() - t0;
-      report.openrouter = probe.ok
-        ? {
-            ok: true,
-            visionModel: OPENROUTER_VISION_MODELS[0],
-            strongModel: OPENROUTER_STRONG_MODELS[0],
-            reasoningModel: OPENROUTER_REASONING_MODELS[0],
-            fastPackModel: OPENROUTER_FAST_MODELS[0],
-            credits,
-            reply: probe.data,
-          }
-        : { ok: false, credits, error: probe.error };
-      if (probe.ok) {
-        report.ok = true;
-        report.activeEngine = `openrouter (${OPENROUTER_STRONG_MODELS[0]} / ${OPENROUTER_REASONING_MODELS[0]})`;
-      }
-    }
 
-    if (!report.ok && groqKey) {
-      const liveGroqModels = await discoverGroqModels(groqKey, true);
-      const groqRes = await callGroq({ parts: [{ text: 'Reply OK' }], expectJson: false, strictStrong: true });
-      report.latencyMs = Date.now() - t0;
-      report.groq = groqRes.ok
-        ? { ok: true, model: groqRes.model, reply: groqRes.data, availableGroqModels: liveGroqModels }
-        : { ok: false, errors: groqRes.errors, availableGroqModels: liveGroqModels };
-      if (groqRes.ok) {
-        report.ok = true;
-        report.activeEngine = groqRes.model;
-      }
-    }
+      const visionTop = catalog.tiers.vision[0];
+      const strongTop = catalog.tiers.strong[0];
+      const reasoningTop = catalog.tiers.reasoning[0];
+      const fastTop = catalog.tiers.fast[0];
 
-    if (!report.ok && geminiKey) {
-      const probe = await requestGeminiModel(geminiKey, GEMINI_REASONING_MODELS[1], [{ text: 'Reply OK' }], false, 14000, null, 0.1);
+      // Test song song CẢ reasoningTop lẫn visionTop để chắc chắn 100% không dính 404!
+      const [probeReasoning, probeVision] = await Promise.all([
+        requestOpenRouterModel(orKey, reasoningTop, [{ text: 'Reply OK' }], false, {
+          timeoutMs: 14000,
+          maxTokens: 16,
+          temperature: 0,
+        }),
+        visionTop === reasoningTop
+          ? Promise.resolve({ ok: true, data: 'same-as-reasoning' })
+          : requestOpenRouterModel(orKey, visionTop, [{ text: 'Reply OK' }], false, {
+              timeoutMs: 14000,
+              maxTokens: 16,
+              temperature: 0,
+            }),
+      ]);
+
       report.latencyMs = Date.now() - t0;
-      report.gemini = { ok: probe.ok, model: GEMINI_REASONING_MODELS[1], reply: probe.ok ? probe.data : probe.error };
-      if (probe.ok) {
+      report.openrouter = {
+        ok: probeReasoning.ok && probeVision.ok,
+        totalLiveCatalogModels: catalog.totalLive,
+        selectedModels: {
+          vision: catalog.tiers.vision.slice(0, 3),
+          strong: catalog.tiers.strong.slice(0, 3),
+          reasoning: catalog.tiers.reasoning.slice(0, 3),
+          fast: catalog.tiers.fast.slice(0, 3),
+        },
+        probes: {
+          reasoning: probeReasoning.ok ? { ok: true, model: reasoningTop, reply: probeReasoning.data } : { ok: false, error: probeReasoning.error },
+          vision: probeVision.ok ? { ok: true, model: visionTop, reply: probeVision.data } : { ok: false, error: probeVision.error },
+        },
+        credits,
+      };
+      if (probeReasoning.ok && probeVision.ok) {
         report.ok = true;
-        report.activeEngine = `gemini/${GEMINI_REASONING_MODELS[1]}`;
+        report.activeEngine = `openrouter (vision: ${visionTop} | reasoning: ${reasoningTop})`;
       }
+    } else if (groqKey || geminiKey) {
+      report.note = 'Chưa cấu hình OPENROUTER_API_KEY — đang chạy dự phòng Groq/Gemini.';
     }
 
     return res.status(200).json(report);
@@ -1292,9 +1050,7 @@ export default async function handler(req, res) {
   try {
     const bodyObj = typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {};
     const { action, payload } = bodyObj;
-    if (!action) {
-      return res.status(400).json({ error: 'Thiếu tham số action.' });
-    }
+    if (!action) return res.status(400).json({ error: 'Thiếu tham số action.' });
 
     const adminActions = [
       'ocr_pdf_page',
@@ -1319,7 +1075,7 @@ export default async function handler(req, res) {
     }
 
     // =========================================================================
-    // PHA 1: OCR THUẦN NGUYÊN VĂN TỪNG TRANG (CHUẨN RECHNUNGSWESEN / LUẬT / CHỮ VIẾT TAY)
+    // PHA 1: OCR THUẦN NGUYÊN VĂN TỪNG TRANG
     // =========================================================================
     if (action === 'ocr_pdf_page') {
       const { pageNum = 1, image = null, existingText = '' } = payload || {};
@@ -1360,18 +1116,12 @@ STRENGE REGELN:
       const cleanedText = String(text || '').trim();
       const isEmpty = cleanedText === '[[EMPTY_PAGE]]' || cleanedText.length < 10;
       return res.status(200).json({
-        data: {
-          pageNum,
-          text: isEmpty ? '' : cleanedText,
-          isEmpty,
-          _model: model || '',
-          _usage: usage || null,
-        },
+        data: { pageNum, text: isEmpty ? '' : cleanedText, isEmpty, _model: model || '', _usage: usage || null },
       });
     }
 
     // =========================================================================
-    // ACTION 0: LỌC TRANG NHÁP & GOM CHỦ ĐỀ (GIỮ LIỀN MẠCH TOÀN BÀI)
+    // ACTION 0: LỌC TRANG NHÁP & GOM CHỦ ĐỀ
     // =========================================================================
     if (action === 'filter_pdf_pages') {
       const { fileName = 'OneNote.pdf', pages = [], existingSubjects = [], targetSubjectName = '' } = payload || {};
@@ -1387,25 +1137,22 @@ STRENGE REGELN:
         .map((p) => {
           const textBody = (p.textPreview || '').trim();
           const trulyBlank = Boolean(p.isBlank) && !p.ocrFailed && !textBody;
-          if (trulyBlank) {
-            return `[Trang ${p.pageNum}] (TRANG TRẮNG HOÀN TOÀN):\n(Trang giấy trắng hoàn toàn, không có chữ hay hình)`;
-          }
+          if (trulyBlank) return `[Trang ${p.pageNum}] (TRANG TRẮNG HOÀN TOÀN):\n(Trang giấy trắng hoàn toàn)`;
           if (!textBody) {
-            return `[Trang ${p.pageNum}] (TRANG CÓ NỘI DUNG / HÌNH ẢNH — OCR TẠM LỖI, BẮT BUỘC GIỮ LẠI TRONG "groups"!):\n(Trang có chữ/sơ đồ thực tế, gộp chung vào nhóm bài học liền kề theo đúng thứ tự trang!)`;
+            return `[Trang ${p.pageNum}] (TRANG CÓ NỘI DUNG / HÌNH ẢNH — BẮT BUỘC GIỮ LẠI TRONG "groups"!):\n(Gộp chung vào nhóm bài học liền kề theo đúng thứ tự trang!)`;
           }
           return `[Trang ${p.pageNum}] (${p.charCount || textBody.length} ký tự):\n${textBody.slice(0, 1400)}`;
         })
         .join('\n---\n');
 
       const prompt = `Du bist ein erfahrener IHK-Fachlehrer für "Veranstaltungskaufmann" (Deutsch + Vietnamesisch).
-Ein Azubi hat Seiten aus OneNote als PDF ("${fileName}", ${pages.length} Seiten) exportiert. Alle Seiten wurden bereits per OCR vollständig ausgelesen.
+Ein Azubi hat Seiten aus OneNote als PDF ("${fileName}", ${pages.length} Seiten) exportiert.
 
 DEINE AUFGABE — SORTIERE JEDE SEITE (1 bis ${pages.length}) PRÄZISE:
 1. IMMER BEHALTEN (in "groups"): Jede Seite mit Theorie, Gesetzen, Tabellen, Formularen, Praxisfällen, Situationen, Rechenaufgaben, Buchungssätzen, T-Konten, Bilanz/GuV oder Handschrift-Lösungen.
 2. NUR AUSSORTIEREN (in "skipped_pages"): AUSSCHLIESSLICH Seiten mit "TRANG TRẮNG HOÀN TOÀN" oder reine Termin-/Pausennotizen ohne Fachstoff.
 3. OBERSTE GRUPPIERUNGSREGEL — ZUSAMMENGEHÖRIGE SEITEN NIEMALS AUSEINANDERREISSEN!
-   - Gehören mehrere Seiten (z. B. Seite 1–6) zu derselben Situation, demselben Gesetzestext oder zur Folge Theorie → Aufgaben → Lösung -> IMMER genau 1 gemeinsames Paket (bis zu 10 Seiten)!
-   - Hat das PDF insgesamt nur 1 bis 6 inhaltsvolle Seiten zu demselben Oberthema -> IMMER genau 1 Paket!
+   - Gehören mehrere Seiten zu derselben Situation, demselben Gesetzestext oder zur Folge Theorie → Aufgaben → Lösung -> IMMER genau 1 gemeinsames Paket (bis zu 10 Seiten)!
 
 FACHZUORDNUNG:
 ${
@@ -1433,11 +1180,7 @@ ANTWORTE NUR ALS VALIDES JSON:
     }
   ],
   "skipped_pages": [
-    {
-      "pageNum": 3,
-      "title_hint": "Mô tả ngắn trang bị bỏ",
-      "reason_vn": "Lý do loại bỏ cụ thể"
-    }
+    { "pageNum": 3, "title_hint": "Mô tả ngắn trang bị bỏ", "reason_vn": "Lý do loại bỏ cụ thể" }
   ]
 }`;
 
@@ -1490,7 +1233,7 @@ STRUKTUR DER ABSCHNITTE ("sections") — 3 bis 9 saubere Abschnitte:
 - **FALL A — REINES THEORIE- / ÜBERSICHTSDOKUMENT:**
   * Erstelle **4 bis 9 sauber gegliederte Abschnitte** (gib JEDEM Originalpunkt eine eigene \`###\`-Zwischenüberschrift!).
   * **In "content_de":** 100% ALLER Fachbegriffe, Definitionen, Stichpunkte, Paragraphen (§), Fristen und Zahlen + Quellenangaben \`[Seite X]\`!
-  * **In "content_vn":** 1) 100% natürliche, fachlich exakte vietnamesische Übersetzung mit \`[Trang X]\`; 2) **Lời giáo viên (Hiểu bản chất & Mẹo thi IHK):** 2–3 sắc sảo giải thích bản chất & bẫy IHK.
+  * **In "content_vn":** 1) 100% natürliche, fachlich exakte vietnamesische Übersetzung mit \`[Trang X]\`; 2) **Lời giáo viên (Hiểu bản chất & Mẹo thi IHK):** 2–3 câu sắc sảo giải thích bản chất & bẫy IHK.
 - **FALL B — DOKUMENT MIT PRAXIS-SITUATION / FALLBEISPIEL / ARBEITSAUFTRÄGEN / RECHENAUFGABEN:**
   * Zuerst Theorie- & Gesetzestext-Abschnitte (alle Lücken ausfüllen, NICHT die Situation doppelt kopieren!).
   * Dann **GENAU EIN Abschnitt "Original-Situation & Aufgabenstellung / Nguyên văn Tình huống & Đề bài"** (alle echten Zahlen, Tabellen & jede Aufgabenfrage einmal komplett mit \`[Seite X]\` / \`[Trang X]\`).
@@ -1573,9 +1316,7 @@ ${
       const parts = [{ text: prompt }];
       if (Array.isArray(images)) {
         for (const img of images.slice(0, 5)) {
-          if (img?.base64) {
-            parts.push({ inlineData: { mimeType: img.mimeType || 'image/jpeg', data: img.base64 } });
-          }
+          if (img?.base64) parts.push({ inlineData: { mimeType: img.mimeType || 'image/jpeg', data: img.base64 } });
         }
       }
 
@@ -1604,7 +1345,7 @@ ${
     }
 
     // =========================================================================
-    // ACTION 1C: KIỂM ĐẾM ĐỐI CHIẾU TỰ ĐỘNG (TỰ CO GIÃN TOKEN CHỐNG 413)
+    // ACTION 1C: KIỂM ĐẾM ĐỐI CHIẾU TỰ ĐỘNG
     // =========================================================================
     if (action === 'audit_lesson_completeness') {
       const { lessonTitle = '', sourceText = '', currentSectionsText = '' } = payload || {};
@@ -1625,12 +1366,10 @@ ${
       }
 
       const hasBigContext = hasHighContextProvider();
-      // Nếu chạy OpenRouter/Gemini/OpenAI -> đọc trọn tới 24.000 ký tự không cắt cụt.
-      // Nếu dự phòng Groq Free (8K TPM) -> tự co gọn dưới 8.000 ký tự (~2.600 token) để KHÔNG BAO GIỜ dính lỗi 413!
       const srcCap = hasBigContext ? 14000 : 4200;
       const curCap = hasBigContext ? 16000 : 4800;
-
       const hasSource = Boolean(sourceText && sourceText.trim().length >= 30);
+
       const prompt = `Du bist ein extrem strenger **IHK-Fachprüfer & Deutsch-Vietnamesisch-Fachlektor** für "Veranstaltungskaufmann".
 Prüfe die ERSTELLTE LEKTION ("${lessonTitle}") gnadenlos auf **ALLE 6 QUALITÄTSKRITERIEN**:
 
@@ -1638,17 +1377,13 @@ Prüfe die ERSTELLTE LEKTION ("${lessonTitle}") gnadenlos auf **ALLE 6 QUALITÄT
    - Fehlt irgendein nummerierter Punkt, eine Tabelle, eine Aufgabe, eine Zusatzfrage oder eine nicht ausgefüllte Lücke ("(_____)", "Antwort:", "MERKE:")?
 2. **FACH-, RECHTS-, STEUER- & RECHENKORREKTHEIT (KRITISCH!):**
    - Prüfe JEDE Zahl, JEDEN Paragraphen (§) und JEDE Formel!
-   - Kritischer Fehler ("has_factual_or_translation_errors": true, "needs_full_rewrite": true) bei:
-     * Erfundenen Zahlen/Freigrenzen (z. B. "5.000 € Jahreshonorar") oder falschen Paragraphen ("§ 8 EStG" statt AO).
-     * Verwechslung von Freigrenze (250 € § 50a EStG) und Freibetrag; Vertauschung Leistungserbringer vs. Leistungsempfänger.
-     * Falschen Aussagen zu Reisekosten-Belegen ("ohne Nachweis steuerfrei").
-     * Rechenfehlern, Widersprüchen zwischen DE und VN, fehlendem Hinweis auf 5,5 % SolZ (15,825 %) bei § 50a Abs. 2 EStG, oder fehlerhaften Casio-Tastenfolgen.
+   - Kritischer Fehler ("has_factual_or_translation_errors": true, "needs_full_rewrite": true) bei erfundenen Zahlen/Freigrenzen, falschen Paragraphen, Verwechslung Freigrenze vs. Freibetrag, Vertauschung Leistungserbringer vs. Leistungsempfänger, falschen Aussagen zu Reisekosten-Belegen, Rechenfehlern oder fehlerhaften Casio-Tastenfolgen.
 3. **ÜBERSETZUNGSQUALITÄT (DE -> VN) & SPRACHTRENNUNG:**
    - Werbungskosten ≠ "chi phí quảng cáo", artistische ≠ "hài kịch", in Anspruch genommen ≠ "yêu cầu bồi thường".
    - Kein VN-Block im \`[DE]\`-Teil und keine deutschen Absätze im \`[VN]\`-Teil.
 4. **SAUBERKEIT & KEINE DOPPELUNGEN:** Keine HTML-Tags (\`<u>\`, \`<br>\`), keine \`\`\`, kein OneNote-Kopf-Müll, keine doppelte "Ergänzung:".
 5. **ENGLISCH-VERBOT:** Keine englischen Begriffe in Überschriften oder im \`[Diagramm JSON]\`.
-6. **ANTI-TEXTWAND & ANTI-STUMMEL:** Keine seitenweisen irrelevanten Gesetzestexte (Wirtschaftszone/Festlandsockel/Meeresboden) und keine verdächtig kurzen 1–2-Abschnitt-Stummel.
+6. **ANTI-TEXTWAND & ANTI-STUMMEL:** Keine seitenweisen irrelevanten Gesetzestexte und keine verdächtig kurzen 1–2-Abschnitt-Stummel.
 
 ENTSCHEIDUNGSREGEL:
 - "is_complete": true NUR wenn ALLE 6 Punkte bestanden sind!
@@ -1667,15 +1402,8 @@ ANTWORTE NUR ALS VALIDES JSON:
   "has_verbose_law_bloat": false,
   "is_too_short_or_stubby": false,
   "needs_full_rewrite": false,
-  "critical_errors": [
-    "Mô tả ngắn gọn, chính xác từng lỗi luật/toán/dịch/rác phát hiện được bằng tiếng Việt"
-  ],
-  "missing_items": [
-    {
-      "heading_de": "Name des fehlenden Punkts aus dem Original",
-      "missing_details_vn": "Mô tả chính xác ý nào đang bị thiếu"
-    }
-  ],
+  "critical_errors": ["Mô tả ngắn gọn từng lỗi nếu có"],
+  "missing_items": [{"heading_de": "Tên mục thiếu", "missing_details_vn": "Mô tả ý thiếu"}],
   "summary_vn": "Đánh giá ngắn gọn 1 câu bằng tiếng Việt"
 }`;
 
@@ -1690,7 +1418,7 @@ ANTWORTE NUR ALS VALIDES JSON:
     }
 
     // =========================================================================
-    // ACTION 1D: VÁ BÙ PHẪU THUẬT CÁC Ý THIẾU (KÈM [Seite X] / [Trang X])
+    // ACTION 1D: VÁ BÙ PHẪU THUẬT CÁC Ý THIẾU
     // =========================================================================
     if (action === 'fill_missing_sections') {
       const { lessonTitle = '', sourceText = '', existingHeadings = [], missingItems = [] } = payload || {};
@@ -1714,7 +1442,6 @@ ${JSON.stringify(existingHeadings)}
 
 STRENGE REGELN:
 - Erstelle 1 bis 3 schlanke, präzise Ergänzungs-Abschnitte ("sections") AUSSCHLIESSLICH für die fehlenden Punkte.
-- Konkreter deutscher Fachtitel (NICHT den gesamten Lektionstitel wiederholen!).
 - content_de = 100% NUR Deutsch + \`[Seite X]\`; content_vn = 100% Vietnamesisch + \`[Trang X]\` + *Lời giáo viên*.
 
 ${IHK_GERMAN_LAW_ACCURACY_RULES}
@@ -1731,9 +1458,7 @@ ANTWORTE NUR ALS VALIDES JSON:
       "content_de": "100% vollständiger deutscher Inhalt mit [Seite X] (KEIN Englisch!)",
       "content_vn": "Bản dịch tiếng Việt đầy đủ 100% kèm [Trang X] + Lời giáo viên",
       "diagram_json": null,
-      "video_keywords": [
-        {"label": "Video giải thích ngắn", "query": "deutsche YouTube Suchanfrage"}
-      ]
+      "video_keywords": [{"label": "Video giải thích ngắn", "query": "deutsche YouTube Suchanfrage"}]
     }
   ]
 }`;
@@ -1747,14 +1472,12 @@ ANTWORTE NUR ALS VALIDES JSON:
         maxTokens: 6000,
         temperature: isCalcFill ? 0.05 : 0.15,
       });
-      if (result && Array.isArray(result.sections)) {
-        sanitizeLessonObject(result);
-      }
+      if (result && Array.isArray(result.sections)) sanitizeLessonObject(result);
       return res.status(200).json({ data: result });
     }
 
     // =========================================================================
-    // PHA 3: TẠO TRỌN BỘ LUYỆN TẬP (TỪ VỰNG + FLASHCARDS + TEST) — CHẠY TẦNG NHANH/SIÊU RẺ
+    // PHA 3: TẠO TRỌN BỘ LUYỆN TẬP (TỪ VỰNG + FLASHCARDS + TEST)
     // =========================================================================
     if (action === 'generate_study_pack') {
       const { lessonTitle = '', sectionsText = '' } = payload || {};
@@ -1806,12 +1529,7 @@ ANTWORTE AUSSCHLIESSLICH MIT VALIDEM JSON:
       "q_type": "mc",
       "question_de": "IHK-Frage DE",
       "question_vn": "Câu hỏi VN",
-      "options": [
-        {"de": "Option A", "vn": "Dịch A"},
-        {"de": "Option B", "vn": "Dịch B"},
-        {"de": "Option C", "vn": "Dịch C"},
-        {"de": "Option D", "vn": "Dịch D"}
-      ],
+      "options": [{"de":"A","vn":"A"},{"de":"B","vn":"B"},{"de":"C","vn":"C"},{"de":"D","vn":"D"}],
       "correct_index": 0,
       "explanation_de": "Begründung DE",
       "explanation_vn": "Giải thích chi tiết (+ phím Casio fx-580VN X nếu có tính toán) VN"
@@ -1828,12 +1546,7 @@ ANTWORTE AUSSCHLIESSLICH MIT VALIDEM JSON:
   ]
 }`;
 
-      const result = await callGemini({
-        parts: [{ text: prompt }],
-        expectJson: true,
-        fastPack: true,
-        maxTokens: 7500,
-      });
+      const result = await callGemini({ parts: [{ text: prompt }], expectJson: true, fastPack: true, maxTokens: 7500 });
       return res.status(200).json({ data: result });
     }
 
@@ -1854,7 +1567,7 @@ AUFGABE:
 Extrahiere JEDE Aufgabe aus dem Text / den angehängten Klausurseiten sauber und vollständig.
 - Behalte Tabellen (als Markdown-Tabellen), Zahlen, Paragraphen und Situationsbeschreibungen exakt bei!
 - Multiple-Choice -> q_type: "mc" mit options und correct_index.
-- Offene Text-, Rechen- oder Zeichnungsaufgabe -> q_type: "essay" mit ausführlicher IHK-Musterlösung (inkl. Rechenweg UND bei Rechenaufgaben mit Casio fx-580VN X Tastenfolge in model_answer_vn!).
+- Offene Text-, Rechen- oder Zeichnungsaufgabe -> q_type: "essay" mit ausführlicher IHK-Musterlösung (inkl. Rechenweg UND Casio fx-580VN X Tastenfolge in model_answer_vn!).
 - Schätze realistische IHK-Punkte (5, 10, 15 oder 20) oder übernimm Originalpunkte.
 - Übersetze jede Aufgabe klar ins Vietnamesische (question_vn).
 
@@ -1928,9 +1641,7 @@ ANTWORTE NUR ALS VALIDES JSON:
     // =========================================================================
     if (action === 'grade_quiz') {
       const { essays = [] } = payload || {};
-      if (!essays.length) {
-        return res.status(200).json({ data: { results: [] } });
-      }
+      if (!essays.length) return res.status(200).json({ data: { results: [] } });
 
       const transcribedEssays = [];
       for (let idx = 0; idx < essays.length; idx++) {
@@ -1955,7 +1666,6 @@ Antworte NUR mit der reinen Transkription.`;
             handwrittenTranscript = '(Ảnh bài làm bị mờ hoặc lỗi đọc OCR tạm thời — chỉ chấm phần chữ đã gõ nếu có)';
           }
         }
-
         transcribedEssays.push({
           index: idx + 1,
           question_id: e.question_id,
@@ -2013,7 +1723,7 @@ ANTWORTE AUSSCHLIESSLICH MIT VALIDEM JSON:
     }
 
     // =========================================================================
-    // ACTION 5: TRA TỪ ĐIỂN SIÊU TỐC
+    // ACTIONS 5, 5B, 6, 7, 8: TỪ ĐIỂN / DỊCH NHANH / THÊM THẺ-CÂU HỎI-TỪ VỰNG
     // =========================================================================
     if (action === 'lookup_word') {
       const { word = '', contextSentence = '' } = payload || {};
@@ -2056,9 +1766,6 @@ Antworte NUR mit EINEM validen JSON (kurz, präzise):
       }
     }
 
-    // =========================================================================
-    // ACTION 5B: DỊCH NHANH CÂU NGẮN
-    // =========================================================================
     if (action === 'translate_phrase') {
       const { text = '' } = payload || {};
       const cleaned = String(text || '').trim();
@@ -2078,9 +1785,6 @@ Antworte NUR als JSON: {"translation_vn":"Bản dịch tiếng Việt rõ ràng,
       }
     }
 
-    // =========================================================================
-    // ACTIONS 6, 7, 8: TẠO THÊM FLASHCARDS / QUIZ / VOCAB (TẦNG NHANH/SIÊU RẺ)
-    // =========================================================================
     if (action === 'generate_more_cards') {
       const { lessonTitle, sectionsText, existingFronts = [] } = payload || {};
       const prompt = `Erstelle 5 NEUE, prüfungsrelevante zweisprachige Flashcards (Deutsch + Vietnamesisch) für "${lessonTitle}".
@@ -2090,19 +1794,7 @@ Inhalt:
 ${String(sectionsText || '').slice(0, 12000)}
 
 ANTWORTE NUR ALS VALIDES JSON:
-{
-  "flashcards": [
-    {
-      "category": "Fachbegriff",
-      "front_de": "Begriff DE",
-      "hint_vn": "Dịch đầy đủ mặt trước sang tiếng Việt",
-      "back_de": "IHK-Definition DE",
-      "back_vn": "Định nghĩa VN",
-      "example_de": "Beispiel DE",
-      "example_vn": "Ví dụ VN"
-    }
-  ]
-}`;
+{"flashcards":[{"category":"Fachbegriff","front_de":"Begriff DE","hint_vn":"Dịch mặt trước VN","back_de":"IHK-Definition DE","back_vn":"Định nghĩa VN","example_de":"Beispiel DE","example_vn":"Ví dụ VN"}]}`;
       const result = await callGemini({ parts: [{ text: prompt }], expectJson: true, fastPack: true });
       return res.status(200).json({ data: result });
     }
@@ -2116,28 +1808,7 @@ Inhalt:
 ${String(sectionsText || '').slice(0, 12000)}
 
 ANTWORTE NUR ALS VALIDES JSON:
-{
-  "quiz_questions": [
-    {
-      "q_type": "mc",
-      "question_de": "Frage DE",
-      "question_vn": "Câu hỏi VN",
-      "options": [{"de":"A","vn":"A"},{"de":"B","vn":"B"},{"de":"C","vn":"C"},{"de":"D","vn":"D"}],
-      "correct_index": 0,
-      "explanation_de": "Erklärung DE",
-      "explanation_vn": "Giải thích VN"
-    },
-    {
-      "q_type": "essay",
-      "question_de": "Praxisfall DE",
-      "question_vn": "Tình huống VN",
-      "model_answer_de": "Musterlösung DE",
-      "model_answer_vn": "Bài mẫu VN",
-      "explanation_de": "Hinweis DE",
-      "explanation_vn": "Lưu ý VN"
-    }
-  ]
-}`;
+{"quiz_questions":[{"q_type":"mc","question_de":"Frage DE","question_vn":"Câu hỏi VN","options":[{"de":"A","vn":"A"},{"de":"B","vn":"B"},{"de":"C","vn":"C"},{"de":"D","vn":"D"}],"correct_index":0,"explanation_de":"Erklärung DE","explanation_vn":"Giải thích VN"},{"q_type":"essay","question_de":"Praxisfall DE","question_vn":"Tình huống VN","model_answer_de":"Musterlösung DE","model_answer_vn":"Bài mẫu VN","explanation_de":"Hinweis DE","explanation_vn":"Lưu ý VN"}]}`;
       const result = await callGemini({ parts: [{ text: prompt }], expectJson: true, fastPack: true });
       return res.status(200).json({ data: result });
     }
@@ -2151,26 +1822,13 @@ Text:
 ${String(sectionsText || '').slice(0, 12000)}
 
 ANTWORTE NUR ALS VALIDES JSON:
-{
-  "vocabularies": [
-    {
-      "word_de": "Grundform ohne Artikel",
-      "article": "der",
-      "plural": "die ...",
-      "word_type": "Nomen",
-      "meaning_vn": "Nghĩa tiếng Việt",
-      "example_de": "Beispielsatz DE",
-      "example_vn": "Dịch ví dụ VN",
-      "grammar_note_vn": "Ghi chú ngữ pháp"
-    }
-  ]
-}`;
+{"vocabularies":[{"word_de":"Grundform ohne Artikel","article":"der","plural":"die ...","word_type":"Nomen","meaning_vn":"Nghĩa tiếng Việt","example_de":"Beispielsatz DE","example_vn":"Dịch ví dụ VN","grammar_note_vn":"Ghi chú ngữ pháp"}]}`;
       const result = await callGemini({ parts: [{ text: prompt }], expectJson: true, fastPack: true });
       return res.status(200).json({ data: result });
     }
 
     // =========================================================================
-    // ACTION 9: GIA SƯ AI RIÊNG (LERNPLAN 2028 IHK TUTOR)
+    // ACTION 9: GIA SƯ AI RIÊNG
     // =========================================================================
     if (action === 'chat_tutor') {
       const {
@@ -2244,10 +1902,7 @@ NGUYÊN TẮC TRẢ LỜI BẮT BUỘC:
 
       const latestUserContent = image?.base64
         ? [
-            {
-              type: 'text',
-              text: formattedUserText || 'Hãy đọc kỹ ảnh bài làm / tài liệu này và giải thích chi tiết từng bước.',
-            },
+            { type: 'text', text: formattedUserText || 'Hãy đọc kỹ ảnh bài làm / tài liệu này và giải thích chi tiết từng bước.' },
             { type: 'image_url', image_url: { url: `data:${image.mimeType || 'image/jpeg'};base64,${image.base64}` } },
           ]
         : formattedUserText;
@@ -2274,11 +1929,7 @@ NGUYÊN TẮC TRẢ LỜI BẮT BUỘC:
       });
 
       return res.status(200).json({
-        data: {
-          reply: String(replyText || '').trim(),
-          _model: usedModel || '',
-          _usage: usage || null,
-        },
+        data: { reply: String(replyText || '').trim(), _model: usedModel || '', _usage: usage || null },
       });
     }
 
