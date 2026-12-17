@@ -306,6 +306,7 @@ export default function BatchAuditModal({
   const [subjectFilter, setSubjectFilter] = useState('all');
   const [mergingSplits, setMergingSplits] = useState(false);
   const [autoFillStudyPack, setAutoFillStudyPack] = useState(true);
+  const [economyMode, setEconomyMode] = useState(true);
   const [auditMap, setAuditMap] = useState(() => loadAuditStore());
 
   const [running, setRunning] = useState(false);
@@ -808,7 +809,36 @@ export default function BatchAuditModal({
           continue;
         }
 
-        // Bước 2: Thẩm định song ngữ DE + VN
+        // Bước 2: Kiểm tra nhanh cục bộ (0$) trước khi tốn tiền gọi AI thẩm định!
+        const localCleanEnough =
+          lesSecs.length >= 3 &&
+          item.totalDeChars >= 1600 &&
+          !item.hasLawBug &&
+          !item.hasVerboseBloat &&
+          !item.hasJunk &&
+          !englishLeak &&
+          !item.suspiciousShort;
+
+        if (economyMode && localCleanEnough && !needsStudyPack) {
+          okCount++;
+          updateRecord(lesson.id, {
+            status: 'ok',
+            coverage: 100,
+            missingCount: 0,
+            costUsd: lessonCostUsd,
+            summary: `Đã kiểm tra cấu trúc/luật/độ dài đạt chuẩn (0$ thẩm định · ${formatUsd(lessonCostUsd)}).`,
+          });
+          processed++;
+          setQueuedIdsSet((prev) => {
+            const next = new Set(prev);
+            next.delete(lesson.id);
+            return next;
+          });
+          setSessionStats({ processed, total: queue.length, patched: patchedCount, ok: okCount, errors: errCount });
+          continue;
+        }
+
+        // Chỉ gọi AI thẩm định khi bài có dấu hiệu nghi ngờ thiếu/lỗi/ngắn/rác
         setCurrentStepMsg(`[${idx + 1}/${queue.length}] Đang thẩm định luật, số liệu & bản dịch DE/VN...`);
         const currentDigest = lesSecs
           .map(
@@ -1316,6 +1346,19 @@ export default function BatchAuditModal({
               />
               <span>
                 Tự động bổ sung thêm <strong>Từ vựng / Flashcard / Bài Test</strong> cho những bài đang có ít hơn 4 mục (giữ nguyên 100% tiến độ SRS, Ghi chú cá nhân & lịch sử chat Gia sư AI).
+              </span>
+            </label>
+
+            <label className="flex items-start gap-2 cursor-pointer text-[11px] text-emerald-800 dark:text-emerald-200">
+              <input
+                type="checkbox"
+                disabled={running}
+                checked={economyMode}
+                onChange={(e) => setEconomyMode(e.target.checked)}
+                className="mt-0.5 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
+              />
+              <span>
+                <strong>Chế độ Tiết kiệm tiền tối đa:</strong> Tự bỏ qua bước thẩm định AI tốn tiền với các bài đã đủ mục & sạch lỗi cục bộ, giữ nguyên cache OCR & cô đọng từ ngữ để tiết kiệm ~35–50% chi phí.
               </span>
             </label>
           </div>
