@@ -53,16 +53,24 @@ import {
   FileText,
   Tag,
   ArrowUp,
+  Scale,
+  Play,
+  Target,
 } from 'lucide-react';
 import { supabase, isSupabaseConfigured, ADMIN_EMAIL } from './lib/supabase';
 import { callGeminiApi } from './lib/api';
 import { speakGerman } from './lib/tts';
 import {
+  DEFAULT_MIDTERM_DATE,
+  FINAL_EXAM_DATE,
+  calcDaysUntil,
   LEVEL_META,
+  LESSON_STATUS_META,
   calculateNextSrs,
   isCardDue,
   extractYouTubeId,
 } from './lib/seedData';
+import { buildSameLessonContextForTutor } from './lib/lessonLinker';
 import RichContent from './components/RichContent';
 import WordPopover from './components/WordPopover';
 import DiagramRenderer from './components/DiagramRenderer';
@@ -78,6 +86,7 @@ import SettingsView from './components/SettingsView';
 import SectionAiChat from './components/SectionAiChat';
 import LessonUpgradeModal from './components/LessonUpgradeModal';
 import BatchAuditModal from './components/BatchAuditModal';
+import FormulaLawSheet from './components/FormulaLawSheet';
 
 const LOCAL_PREFS_KEY = 'lernplan2028_prefs_v2';
 const LOCAL_GUEST_KEY = 'lernplan2028_guest_v2';
@@ -343,9 +352,13 @@ export default function App() {
       return 'md';
     }
   });
-  // Chạm vào bất kỳ từ tiếng Đức nào để tra từ điển luôn bật mặc định
-  const dictMode = true;
-  const setDictMode = () => {};
+  const [dictMode, setDictMode] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem(LOCAL_PREFS_KEY) || '{}').dictMode ?? true;
+    } catch {
+      return true;
+    }
+  });
   const [showVn, setShowVn] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem(LOCAL_PREFS_KEY) || '{}').showVn ?? true;
@@ -353,7 +366,27 @@ export default function App() {
       return true;
     }
   });
-  const [ttsRate, setTtsRate] = useState(1.0);
+  const [ttsRate, setTtsRate] = useState(() => {
+    try {
+      return Number(JSON.parse(localStorage.getItem(LOCAL_PREFS_KEY) || '{}').ttsRate) || 1.0;
+    } catch {
+      return 1.0;
+    }
+  });
+  const [midtermDate, setMidtermDate] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem(LOCAL_PREFS_KEY) || '{}').midtermDate || DEFAULT_MIDTERM_DATE;
+    } catch {
+      return DEFAULT_MIDTERM_DATE;
+    }
+  });
+  const [lastStudiedLessonId, setLastStudiedLessonId] = useState(() => {
+    try {
+      return localStorage.getItem('lernplan2028_last_lesson_id') || null;
+    } catch {
+      return null;
+    }
+  });
 
   // Apply Dark Mode & Font Scale to <html>
   useEffect(() => {
@@ -364,8 +397,15 @@ export default function App() {
     root.classList.remove('font-scale-sm', 'font-scale-md', 'font-scale-lg');
     root.classList.add(`font-scale-${fontScale}`);
 
-    localStorage.setItem(LOCAL_PREFS_KEY, JSON.stringify({ darkMode, fontScale, showVn }));
-  }, [darkMode, fontScale, showVn]);
+    try {
+      localStorage.setItem(
+        LOCAL_PREFS_KEY,
+        JSON.stringify({ darkMode, fontScale, dictMode, showVn, ttsRate, midtermDate })
+      );
+    } catch {
+      // ignore storage quota
+    }
+  }, [darkMode, fontScale, dictMode, showVn, ttsRate, midtermDate]);
 
   // Auth
   const [user, setUser] = useState(null);
@@ -429,6 +469,9 @@ export default function App() {
   const [quizAttempts, setQuizAttempts] = useState([]);
   const [sectionNotes, setSectionNotes] = useState({}); // { [sectionId]: string }
   const [wrongQuestions, setWrongQuestions] = useState([]);
+  const [lessonProgressMap, setLessonProgressMap] = useState({});
+  const [mockExamAttempts, setMockExamAttempts] = useState([]);
+  const [exportingFullBackup, setExportingFullBackup] = useState(false);
   // Hội thoại Gia sư AI lưu riêng biệt theo từng contextKey (section:<id>, quiz:<lessonId>, mistakes:global)
   const [aiChatsMap, setAiChatsMap] = useState(() => {
     try {
@@ -848,10 +891,8 @@ export default function App() {
     }, 80);
   };
 
-  const daysToExam = useMemo(() => {
-    const examDate = new Date('2028-05-01T08:00:00Z');
-    return Math.max(0, Math.ceil((examDate.getTime() - Date.now()) / (1000 * 60 * 60 * 24)));
-  }, []);
+  const daysToExam = useMemo(() => calcDaysUntil(FINAL_EXAM_DATE), []);
+  const daysToMidterm = useMemo(() => calcDaysUntil(midtermDate), [midtermDate]);
 
   // Auth listener
   useEffect(() => {
@@ -1120,7 +1161,7 @@ export default function App() {
           ),
         ]);
 
-        const [wrongRes, chatsRes] = await Promise.all([
+        const [wrongRes, chatsRes, lpRes, meaRes] = await Promise.all([
           fetchAllSupabaseRows(
             () =>
               supabase
@@ -1139,6 +1180,25 @@ export default function App() {
                 .eq('user_id', user.id)
                 .order('context_key', { ascending: true }),
             { retries: 1, dedupeKey: 'context_key' }
+          ),
+          fetchAllSupabaseRows(
+            () =>
+              supabase
+                .from('user_lesson_progress')
+                .select('lesson_id, status, updated_at')
+                .eq('user_id', user.id)
+                .order('lesson_id', { ascending: true }),
+            { retries: 1, dedupeKey: 'lesson_id' }
+          ),
+          fetchAllSupabaseRows(
+            () =>
+              supabase
+                .from('user_mock_exam_attempts')
+                .select('*')
+                .eq('user_id', user.id)
+                .order('created_at', { ascending: false })
+                .order('id', { ascending: false }),
+            { maxPages: 3, retries: 1, dedupeKey: 'id' }
           ),
         ]);
 
@@ -1164,6 +1224,16 @@ export default function App() {
         }
         if (!wrongRes.error) {
           setWrongQuestions(wrongRes.data || []);
+        }
+        if (!lpRes.error) {
+          const lpMap = {};
+          (lpRes.data || []).forEach((row) => {
+            if (row?.lesson_id) lpMap[row.lesson_id] = row.status || 'not_started';
+          });
+          setLessonProgressMap(lpMap);
+        }
+        if (!meaRes.error) {
+          setMockExamAttempts(meaRes.data || []);
         }
         if (!chatsRes.error) {
           setAiChatCloudReady(true);
@@ -1192,11 +1262,15 @@ export default function App() {
           setQuizAttempts(g.quizAttempts || []);
           setSectionNotes(g.sectionNotes || {});
           setWrongQuestions(g.wrongQuestions || []);
+          setLessonProgressMap(g.lessonProgressMap || {});
+          setMockExamAttempts(g.mockExamAttempts || []);
         } catch {
           setProgressMap({});
           setQuizAttempts([]);
           setSectionNotes({});
           setWrongQuestions([]);
+          setLessonProgressMap({});
+          setMockExamAttempts([]);
         }
       }
     };
@@ -1376,6 +1450,101 @@ export default function App() {
     [wrongQuestions]
   );
 
+  const lessonCountBySubject = useMemo(() => {
+    const m = {};
+    lessons.forEach((l) => {
+      m[l.subject_id] = (m[l.subject_id] || 0) + 1;
+    });
+    return m;
+  }, [lessons]);
+
+  const cardCountBySubject = useMemo(() => {
+    const m = {};
+    const masteredM = {};
+    flashcards.forEach((c) => {
+      m[c.subject_id] = (m[c.subject_id] || 0) + 1;
+      if (progressMap[c.id]?.status === 'mastered') {
+        masteredM[c.subject_id] = (masteredM[c.subject_id] || 0) + 1;
+      }
+    });
+    return { total: m, mastered: masteredM };
+  }, [flashcards, progressMap]);
+
+  const statsByLesson = useMemo(() => {
+    const voc = {};
+    const crd = {};
+    const qz = {};
+    const att = {};
+    vocabularies.forEach((v) => {
+      voc[v.lesson_id] = (voc[v.lesson_id] || 0) + 1;
+    });
+    flashcards.forEach((c) => {
+      crd[c.lesson_id] = (crd[c.lesson_id] || 0) + 1;
+    });
+    quizQuestions.forEach((q) => {
+      qz[q.lesson_id] = (qz[q.lesson_id] || 0) + 1;
+    });
+    quizAttempts.forEach((a) => {
+      if (!att[a.lesson_id]) att[a.lesson_id] = a;
+    });
+    return { voc, crd, qz, att };
+  }, [vocabularies, flashcards, quizQuestions, quizAttempts]);
+
+  const lessonProgressSummary = useMemo(() => {
+    let completed = 0;
+    let inProgress = 0;
+    let notStarted = 0;
+    lessons.forEach((l) => {
+      const st = lessonProgressMap[l.id] || 'not_started';
+      if (st === 'completed') completed++;
+      else if (st === 'in_progress') inProgress++;
+      else notStarted++;
+    });
+    const remaining = notStarted + inProgress;
+    const perDay = daysToMidterm > 0 && remaining > 0 ? Math.max(1, Math.ceil(remaining / daysToMidterm)) : 0;
+    return { completed, inProgress, notStarted, remaining, perDay };
+  }, [lessons, lessonProgressMap, daysToMidterm]);
+
+  const adjacentLessons = useMemo(() => {
+    if (!activeLesson) return { prev: null, next: null };
+    const peers = lessons
+      .filter((l) => l.subject_id === activeLesson.subject_id)
+      .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
+    const idx = peers.findIndex((l) => l.id === activeLesson.id);
+    return {
+      prev: idx > 0 ? peers[idx - 1] : null,
+      next: idx !== -1 && idx < peers.length - 1 ? peers[idx + 1] : null,
+    };
+  }, [activeLesson, lessons]);
+
+  const resumeLessonObj = useMemo(() => {
+    if (lastStudiedLessonId) {
+      const found = lessons.find((l) => l.id === lastStudiedLessonId);
+      if (found) return found;
+    }
+    return (
+      lessons.find((l) => lessonProgressMap[l.id] === 'in_progress') ||
+      lessons.find((l) => !lessonProgressMap[l.id] || lessonProgressMap[l.id] === 'not_started') ||
+      lessons[0] ||
+      null
+    );
+  }, [lastStudiedLessonId, lessons, lessonProgressMap]);
+
+  const handleJumpToSourcePage = async (pageNum) => {
+    if (!activeLessonId) return;
+    let photos = activeSourceImages;
+    if (photos.length === 0) {
+      const raw = await fetchLessonSourceRaw(activeLessonId);
+      photos = parseSourceImages(raw);
+    }
+    if (!photos.length) {
+      showToast('Bài này không có ảnh gốc lưu kèm (bài dán chữ).', 'error');
+      return;
+    }
+    const targetIdx = Math.min(Math.max(0, Number(pageNum) - 1), photos.length - 1);
+    openBoardLightbox(targetIdx);
+  };
+
   // ==================== CLICK-TO-TRANSLATE & FULL GERMAN-VIETNAMESE DICTIONARY ENGINE ====================
   const lookupWordCore = async (cleaned, contextSentence = '') => {
     const key = cleaned.toLowerCase();
@@ -1513,14 +1682,60 @@ export default function App() {
     showToast(`Đã lưu "${entry.lemma_de}" vào mục Từ vựng của bài!`);
   };
 
+  // ==================== LESSON PROGRESS & MOCK EXAM ATTEMPTS ====================
+  const handleSetLessonStatus = async (lessonId, status) => {
+    if (!lessonId) return;
+    setLessonProgressMap((prev) => {
+      const next = { ...prev, [lessonId]: status };
+      if (!user || !supabase) persistGuest({ lessonProgressMap: next });
+      return next;
+    });
+    if (user && supabase) {
+      const { error } = await supabase.from('user_lesson_progress').upsert(
+        { user_id: user.id, lesson_id: lessonId, status, updated_at: new Date().toISOString() },
+        { onConflict: 'user_id,lesson_id' }
+      );
+      if (error && !/does not exist/i.test(String(error.message || ''))) {
+        showToast(`Lỗi lưu tiến độ bài: ${error.message}`, 'error');
+      }
+    }
+  };
+
+  const handleSaveExamAttempt = async (attemptObj) => {
+    const temp = {
+      id: `local-exam-${Date.now()}`,
+      ...attemptObj,
+      created_at: new Date().toISOString(),
+    };
+    setMockExamAttempts((prev) => {
+      const next = [temp, ...prev];
+      if (!user || !supabase) persistGuest({ mockExamAttempts: next });
+      return next;
+    });
+    if (user && supabase) {
+      const { data, error } = await supabase
+        .from('user_mock_exam_attempts')
+        .insert({ user_id: user.id, ...attemptObj })
+        .select()
+        .single();
+      if (!error && data) {
+        setMockExamAttempts((prev) => [data, ...prev.filter((x) => x.id !== temp.id)]);
+      }
+    }
+  };
+
   // ==================== FLASHCARD SRS HANDLER ====================
   const handleSetMastery = async (flashcardId, status) => {
-    const nextRec = calculateNextSrs(progressMap[flashcardId], status);
-    const nextMap = { ...progressMap, [flashcardId]: nextRec };
-    setProgressMap(nextMap);
+    let nextRec = null;
+    setProgressMap((prev) => {
+      nextRec = calculateNextSrs(prev[flashcardId], status);
+      const nextMap = { ...prev, [flashcardId]: nextRec };
+      if (!user || !supabase) persistGuest({ progressMap: nextMap });
+      return nextMap;
+    });
 
-    if (user && supabase) {
-      await supabase.from('user_flashcard_progress').upsert(
+    if (user && supabase && nextRec) {
+      const { error } = await supabase.from('user_flashcard_progress').upsert(
         {
           user_id: user.id,
           flashcard_id: flashcardId,
@@ -1529,8 +1744,7 @@ export default function App() {
         },
         { onConflict: 'user_id,flashcard_id' }
       );
-    } else {
-      persistGuest({ progressMap: nextMap });
+      if (error) showToast(`Chưa lưu được tiến độ SRS: ${error.message}`, 'error');
     }
   };
 
@@ -1544,71 +1758,99 @@ export default function App() {
       details,
       created_at: new Date().toISOString(),
     };
-    const next = [temp, ...quizAttempts];
-    setQuizAttempts(next);
+    setQuizAttempts((prev) => {
+      const next = [temp, ...prev];
+      if (!user || !supabase) persistGuest({ quizAttempts: next });
+      return next;
+    });
+
+    if (scorePercent >= 80) {
+      handleSetLessonStatus(activeLessonId, 'completed');
+    }
 
     if (user && supabase) {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from('user_quiz_attempts')
         .insert({ user_id: user.id, lesson_id: activeLessonId, score_percent: scorePercent, details })
         .select()
         .single();
-      if (data) setQuizAttempts([data, ...quizAttempts]);
-    } else {
-      persistGuest({ quizAttempts: next });
+      if (!error && data) {
+        setQuizAttempts((prev) => [data, ...prev.filter((x) => x.id !== temp.id)]);
+      }
     }
   };
 
   const handleLogMistakes = async (mistakes, sourceType = 'lesson') => {
     if (!mistakes?.length) return;
-    const rows = mistakes.map((m) => ({
-      source_type: sourceType,
-      question_id: String(m.question.id),
-      subject_id: activeLesson?.subject_id || null,
-      lesson_id: sourceType === 'lesson' ? activeLessonId : m.question.lesson_id || null,
-      question_snapshot: m.question,
-      user_answer: m.userAnswer || '',
-      feedback_vn: m.feedbackVn || '',
-      resolved: false,
-    }));
+    const existingActiveQIds = new Set(
+      wrongQuestions.filter((w) => !w.resolved).map((w) => String(w.question_id))
+    );
+    const seenBatch = new Set();
+    const rows = [];
+    for (const m of mistakes) {
+      const qId = String(m.question?.id || '');
+      if (!qId || existingActiveQIds.has(qId) || seenBatch.has(qId)) continue;
+      seenBatch.add(qId);
+      const lessonForQ = m.question.lesson_id ? lessons.find((l) => l.id === m.question.lesson_id) : null;
+      rows.push({
+        source_type: sourceType,
+        question_id: qId,
+        subject_id: m.question.subject_id || lessonForQ?.subject_id || (sourceType === 'lesson' ? activeLesson?.subject_id : null) || null,
+        lesson_id: sourceType === 'lesson' ? activeLessonId : m.question.lesson_id || null,
+        question_snapshot: m.question,
+        user_answer: m.userAnswer || '',
+        feedback_vn: m.feedbackVn || '',
+        resolved: false,
+      });
+    }
+    if (rows.length === 0) return;
 
     if (user && supabase) {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from('user_wrong_questions')
         .insert(rows.map((r) => ({ ...r, user_id: user.id })))
         .select();
-      if (data) setWrongQuestions((prev) => [...data, ...prev]);
+      if (!error && data) setWrongQuestions((prev) => [...data, ...prev]);
     } else {
       const guestRows = rows.map((r, i) => ({ ...r, id: `gm-${Date.now()}-${i}`, created_at: new Date().toISOString() }));
-      const next = [...guestRows, ...wrongQuestions];
-      setWrongQuestions(next);
-      persistGuest({ wrongQuestions: next });
+      setWrongQuestions((prev) => {
+        const next = [...guestRows, ...prev];
+        persistGuest({ wrongQuestions: next });
+        return next;
+      });
     }
   };
 
   const handleToggleResolveMistake = async (id, resolved) => {
-    const next = wrongQuestions.map((m) => (m.id === id ? { ...m, resolved } : m));
-    setWrongQuestions(next);
+    setWrongQuestions((prev) => {
+      const next = prev.map((m) => (m.id === id ? { ...m, resolved } : m));
+      if (!user || !supabase) persistGuest({ wrongQuestions: next });
+      return next;
+    });
     if (user && supabase) {
-      await supabase.from('user_wrong_questions').update({ resolved }).eq('id', id);
-    } else {
-      persistGuest({ wrongQuestions: next });
+      const { error } = await supabase.from('user_wrong_questions').update({ resolved }).eq('id', id);
+      if (error) showToast(`Lỗi cập nhật câu sai: ${error.message}`, 'error');
     }
   };
 
   // ==================== PERSONAL SECTION NOTES ====================
-  const handleSaveSectionNote = async (sectionId, text) => {
-    const next = { ...sectionNotes, [sectionId]: text };
-    setSectionNotes(next);
+  const handleSaveSectionNote = async (sectionId, text, { silent = false } = {}) => {
+    setSectionNotes((prev) => {
+      const next = { ...prev, [sectionId]: text };
+      if (!user || !supabase) persistGuest({ sectionNotes: next });
+      return next;
+    });
     if (user && supabase) {
-      await supabase.from('user_section_notes').upsert(
+      const { error } = await supabase.from('user_section_notes').upsert(
         { user_id: user.id, section_id: sectionId, note_text: text, updated_at: new Date().toISOString() },
         { onConflict: 'user_id,section_id' }
       );
-    } else {
-      persistGuest({ sectionNotes: next });
+      if (error) {
+        if (!silent) showToast(`Lỗi lưu ghi chú: ${error.message}`, 'error');
+        return;
+      }
     }
-    showToast('Đã lưu ghi chú cá nhân.');
+    if (!silent) showToast('Đã lưu ghi chú cá nhân.');
   };
 
   // ==================== AI TUTOR CHAT PERSISTENCE (TÁCH BIỆT THEO TỪNG MỤC HỌC) ====================
@@ -2033,13 +2275,18 @@ ${cleanReply}`;
           }))
           .filter((item) => item.messages.length > 0);
 
-        // Xóa mục cũ & chèn mục mới chuẩn hóa
-        const { error: delSecErr } = await supabase
-          .from('lesson_sections')
-          .delete()
-          .eq('lesson_id', lessonId);
-        if (delSecErr) throw delSecErr;
+        // Bảo toàn 100% video YouTube đã nhúng từ các mục cũ trước khi thay!
+        const preservedVideosByIdx = {};
+        existingLessonSections.forEach((sec, idx) => {
+          if (Array.isArray(sec.video_urls) && sec.video_urls.length > 0) {
+            const targetIdx = Math.min(idx, Math.max(0, incomingSections.length - 1));
+            preservedVideosByIdx[targetIdx] = [...(preservedVideosByIdx[targetIdx] || []), ...sec.video_urls];
+          }
+        });
 
+        const oldSectionIds = existingLessonSections.map((s) => s.id).filter(Boolean);
+
+        // CHÈN MỤC MỚI TRƯỚC -> CHỈ XÓA MỤC CŨ KHI CHÈN THÀNH CÔNG (không bao giờ làm trắng bài khi rớt mạng!)
         const secRows = incomingSections.map((s, idx) => ({
           lesson_id: lessonId,
           sort_order: idx + 1,
@@ -2049,7 +2296,7 @@ ${cleanReply}`;
           content_vn: s.content_vn || '',
           diagram_json: s.diagram_json || null,
           video_keywords: Array.isArray(s.video_keywords) ? s.video_keywords : [],
-          video_urls: [],
+          video_urls: preservedVideosByIdx[idx] || [],
         }));
 
         const { data: insertedSecs, error: insSecErr } = await supabase
@@ -2058,6 +2305,10 @@ ${cleanReply}`;
           .select()
           .order('sort_order', { ascending: true });
         if (insSecErr) throw insSecErr;
+
+        if (oldSectionIds.length > 0) {
+          await supabase.from('lesson_sections').delete().in('id', oldSectionIds);
+        }
 
         // Khôi phục Ghi chú cá nhân & Lịch sử chat Gia sư AI sang ID mục mới
         if (Array.isArray(insertedSecs) && insertedSecs.length > 0) {
@@ -2073,7 +2324,7 @@ ${item.text}`
               : item.text;
           });
           for (const [newSecId, noteText] of Object.entries(noteBuckets)) {
-            await handleSaveSectionNote(newSecId, noteText);
+            await handleSaveSectionNote(newSecId, noteText, { silent: true });
           }
 
           const chatBuckets = {};
@@ -2840,10 +3091,22 @@ ${item.text}`
     showToast('Đã xóa bộ đề thi.');
   };
 
-  // ==================== BACKUP / RESTORE JSON ====================
+  // ==================== BACKUP / RESTORE JSON v3.0 ====================
+  const triggerDownloadJson = (obj, fileName) => {
+    const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  };
+
   const handleExportJson = () => {
     const backup = {
-      version: '2.0',
+      version: '3.0-fast',
       exported_at: new Date().toISOString(),
       subjects,
       lessons,
@@ -2854,16 +3117,53 @@ ${item.text}`
       mock_exams: mockExams,
       mock_exam_questions: mockExamQuestions,
       progressMap,
+      sectionNotes,
+      wrongQuestions,
+      lessonProgressMap,
+      quizAttempts,
+      mockExamAttempts,
       aiChatsMap,
     };
-    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `lernplan-2028-v2-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    showToast('Đã tải file sao lưu JSON v2.0!');
+    triggerDownloadJson(backup, `lernplan-2028-v3-backup-${new Date().toISOString().slice(0, 10)}.json`);
+    showToast('Đã tải file sao lưu nhanh JSON v3.0!');
+  };
+
+  const handleExportFullJsonWithPhotos = async () => {
+    if (!isAdmin || !supabase || exportingFullBackup) return;
+    setExportingFullBackup(true);
+    try {
+      const lessonsWithPhotos = [];
+      for (let i = 0; i < lessons.length; i++) {
+        const les = lessons[i];
+        const raw = await fetchLessonSourceRaw(les.id);
+        lessonsWithPhotos.push({ ...les, source_image_url: raw || '' });
+      }
+      const backup = {
+        version: '3.0-full-with-photos',
+        exported_at: new Date().toISOString(),
+        subjects,
+        lessons: lessonsWithPhotos,
+        lesson_sections: sections,
+        vocabularies,
+        flashcards,
+        quiz_questions: quizQuestions,
+        mock_exams: mockExams,
+        mock_exam_questions: mockExamQuestions,
+        progressMap,
+        sectionNotes,
+        wrongQuestions,
+        lessonProgressMap,
+        quizAttempts,
+        mockExamAttempts,
+        aiChatsMap,
+      };
+      triggerDownloadJson(backup, `lernplan-2028-v3-FULL-PHOTOS-${new Date().toISOString().slice(0, 10)}.json`);
+      showToast(`Đã sao lưu trọn bộ ${lessonsWithPhotos.length} bài kèm toàn bộ ảnh gốc!`);
+    } catch (err) {
+      showToast(err?.message || 'Lỗi khi gom ảnh gốc để sao lưu.', 'error');
+    } finally {
+      setExportingFullBackup(false);
+    }
   };
 
   const handleImportJsonFile = async (file) => {
@@ -2882,7 +3182,7 @@ ${item.text}`
       ];
       for (const [tbl, rows] of restoreSteps) {
         if (Array.isArray(rows) && rows.length > 0) {
-          const { error: upErr } = await upsertInChunks(supabase, tbl, rows, { chunkSize: 200 });
+          const { error: upErr } = await upsertInChunks(supabase, tbl, rows, { chunkSize: 120 });
           if (upErr) throw new Error(`Lỗi khôi phục bảng ${tbl}: ${upErr.message}`);
         }
       }
@@ -2896,6 +3196,12 @@ ${item.text}`
           }
           return merged;
         });
+      }
+      if (parsed.sectionNotes && typeof parsed.sectionNotes === 'object') {
+        setSectionNotes((prev) => ({ ...prev, ...parsed.sectionNotes }));
+      }
+      if (parsed.lessonProgressMap && typeof parsed.lessonProgressMap === 'object') {
+        setLessonProgressMap((prev) => ({ ...prev, ...parsed.lessonProgressMap }));
       }
       await loadCurriculum();
       showToast('Đã khôi phục toàn bộ dữ liệu từ file JSON!');
@@ -2912,6 +3218,15 @@ ${item.text}`
 
   const openLesson = (lessonId, tab = 'study') => {
     setActiveLessonId(lessonId);
+    setLastStudiedLessonId(lessonId);
+    try {
+      localStorage.setItem('lernplan2028_last_lesson_id', lessonId);
+    } catch {
+      // ignore
+    }
+    if (!lessonProgressMap[lessonId] || lessonProgressMap[lessonId] === 'not_started') {
+      handleSetLessonStatus(lessonId, 'in_progress');
+    }
     setLessonTab(tab);
     setOpenExplainIds({});
     setOpenChatKeys({});
@@ -2958,6 +3273,7 @@ ${item.text}`
     { id: 'subjects', label: 'Môn học & Bài học', icon: BookOpen, badge: lessons.length || null },
     { id: 'vocab', label: 'Từ vựng IHK', icon: BookMarked, badge: vocabularies.length || null },
     { id: 'flashcards', label: 'Ôn Flashcard', icon: Layers, badge: dueCardsCount > 0 ? dueCardsCount : null, badgeColor: 'bg-indigo-600 text-white' },
+    { id: 'formulas', label: 'Sổ tay Công thức & §', icon: Scale },
     { id: 'exams', label: 'Phòng thi thử', icon: FileCheck2, badge: mockExams.length || null },
     {
       id: 'mistakes',
@@ -3022,12 +3338,12 @@ ${item.text}`
       onClick: triggerAddKnowledge,
     },
     {
-      id: 'search',
-      title: 'Tìm Kiếm Nhanh',
-      desc: 'Tra điều luật § BGB, công thức...',
-      icon: Search,
-      gradient: 'from-slate-600 to-slate-800',
-      onClick: () => setShowSearchModal(true),
+      id: 'formulas',
+      title: 'Công Thức & Luật §',
+      desc: 'Sổ tay nước rút Casio, § BGB/KSVG',
+      icon: Scale,
+      gradient: 'from-slate-700 to-indigo-800',
+      onClick: () => navigate('formulas'),
     },
     {
       id: 'settings',
@@ -3137,11 +3453,17 @@ ${item.text}`
 
         {/* Bottom Countdown & Account */}
         <div className="p-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
-          <div className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 text-[11px] text-slate-600 dark:text-slate-300 flex items-center justify-between">
-            <span className="flex items-center gap-1.5 font-semibold">
-              <Clock className="w-3.5 h-3.5 text-indigo-500" /> Thi IHK 2028
-            </span>
-            <span className="font-black text-indigo-600 dark:text-indigo-400">{daysToExam} ngày</span>
+          <div className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-900/60 text-[11px] text-rose-800 dark:text-rose-200 space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5 font-bold">
+                <Target className="w-3.5 h-3.5 text-rose-500" /> Thi giữa kỳ (10/02)
+              </span>
+              <span className="font-black text-rose-600 dark:text-rose-400">{daysToMidterm} ngày</span>
+            </div>
+            <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">
+              <span>Tốt nghiệp IHK 2028</span>
+              <span className="font-bold">{daysToExam} ngày</span>
+            </div>
           </div>
 
           {user ? (
@@ -3357,21 +3679,72 @@ ${item.text}`
           {/* ==================== VIEW 1: CLEAN SLOGAN HOME LAUNCHPAD ==================== */}
           {view === 'home' && (
             <div className="space-y-8">
-              {/* Giant Slogan Hero (NO lesson clutter!) */}
-              <section className="relative overflow-hidden bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl px-6 py-10 sm:px-10 sm:py-14 text-center shadow-xl border border-indigo-500/20">
-                <div className="relative z-10 max-w-3xl mx-auto space-y-5">
-                  <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white/10 border border-white/15 text-indigo-200 text-xs font-bold tracking-wide">
-                    <Clock className="w-3.5 h-3.5 text-amber-300" />
-                    IHK Abschlussprüfung 2028 · Còn {daysToExam} ngày chiến đấu
+              {/* Giant Slogan Hero + Midterm Sprint Countdown (10/02) */}
+              <section className="relative overflow-hidden bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl px-6 py-8 sm:px-10 sm:py-11 text-center shadow-xl border border-indigo-500/20">
+                <div className="relative z-10 max-w-3xl mx-auto space-y-4">
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-200 text-xs font-extrabold tracking-wide">
+                      <Target className="w-3.5 h-3.5 text-rose-300" />
+                      Thi giữa kỳ ({midtermDate.split('-').reverse().join('/')}) · Còn {daysToMidterm} ngày
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/10 border border-white/15 text-indigo-200 text-xs font-bold">
+                      <Clock className="w-3.5 h-3.5 text-amber-300" />
+                      IHK 2028 · {daysToExam} ngày
+                    </span>
                   </div>
 
-                  <h1 className="text-3xl sm:text-5xl lg:text-6xl font-black tracking-tight leading-[1.12] bg-gradient-to-r from-white via-indigo-100 to-amber-200 bg-clip-text text-transparent">
+                  <h1 className="text-3xl sm:text-5xl font-black tracking-tight leading-[1.12] bg-gradient-to-r from-white via-indigo-100 to-amber-200 bg-clip-text text-transparent">
                     Vì 1 tương lai không trật tốt nghiệp
                   </h1>
 
-                  <p className="text-sm sm:text-base text-slate-300 max-w-xl mx-auto">
-                    Veranstaltungskaufmann · Chọn một tính năng bên dưới hoặc mở thanh Menu để bắt đầu buổi học hôm nay.
-                  </p>
+                  {lessons.length > 0 && (
+                    <div className="mt-4 bg-white/10 backdrop-blur border border-white/15 rounded-2xl p-4 text-left space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-extrabold text-amber-200">
+                          🎯 Mục tiêu hôm nay: {lessonProgressSummary.perDay > 0 ? `${lessonProgressSummary.perDay} bài học` : 'Ôn luyện đề'} · {dueCardsCount} thẻ SRS đến hạn · {unresolvedMistakesCount} câu sai
+                        </span>
+                        <span className="text-indigo-200 font-bold">
+                          Đã nắm vững {lessonProgressSummary.completed}/{lessons.length} bài
+                        </span>
+                      </div>
+                      <div className="w-full h-2 bg-white/15 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-gradient-to-r from-emerald-400 to-teal-300 rounded-full transition-all"
+                          style={{ width: `${Math.round((lessonProgressSummary.completed / Math.max(1, lessons.length)) * 100)}%` }}
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        {resumeLessonObj && (
+                          <button
+                            type="button"
+                            onClick={() => openLesson(resumeLessonObj.id, 'study')}
+                            className="px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow transition max-w-full"
+                          >
+                            <Play className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">Tiếp tục học: {resumeLessonObj.title_de}</span>
+                          </button>
+                        )}
+                        {dueCardsCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => navigate('flashcards')}
+                            className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold transition"
+                          >
+                            Ôn {dueCardsCount} thẻ đến hạn
+                          </button>
+                        )}
+                        {unresolvedMistakesCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => navigate('mistakes')}
+                            className="px-3.5 py-2 rounded-xl bg-rose-500/80 hover:bg-rose-500 text-white text-xs font-bold transition"
+                          >
+                            Thi lại {unresolvedMistakesCount} câu sai
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </section>
 
@@ -3683,7 +4056,7 @@ ${item.text}`
                     </button>
                     {subjects.map((sub) => {
                       const parsed = parseSubjectTitle(sub.title_de);
-                      const count = lessons.filter((l) => l.subject_id === sub.id).length;
+                      const count = lessonCountBySubject[sub.id] || 0;
                       const active = subjectFilterId === sub.id;
                       return (
                         <button
@@ -3779,9 +4152,9 @@ ${item.text}`
 
                       if (query && subLessons.length === 0) return null;
 
-                      const subCards = flashcards.filter((c) => c.subject_id === sub.id);
-                      const subMastered = subCards.filter((c) => progressMap[c.id]?.status === 'mastered').length;
-                      const subPct = subCards.length ? Math.round((subMastered / subCards.length) * 100) : 0;
+                      const subTotalCards = cardCountBySubject.total[sub.id] || 0;
+                      const subMastered = cardCountBySubject.mastered[sub.id] || 0;
+                      const subPct = subTotalCards ? Math.round((subMastered / subTotalCards) * 100) : 0;
                       const isCollapsed = !query && subjectFilterId === 'all' && Boolean(collapsedSubjectIds[sub.id]);
                       const isEditingSub = editingSubjectId === sub.id;
                       const isMergingSub = mergingSubjectId === sub.id;
@@ -3872,7 +4245,7 @@ ${item.text}`
                                   {/* Progress */}
                                   <div className="text-left sm:text-right mr-1">
                                     <p className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                                      {subMastered}/{subCards.length} thẻ ({subPct}%)
+                                      {subMastered}/{subTotalCards} thẻ ({subPct}%)
                                     </p>
                                     <div className="w-24 h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden mt-1 sm:ml-auto">
                                       <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${subPct}%` }} />
@@ -4000,10 +4373,12 @@ ${item.text}`
                               ) : (
                                 subLessons.map((les, idx) => {
                                   const meta = LEVEL_META[les.level] || LEVEL_META.foundation;
-                                  const lesVocabCount = vocabularies.filter((v) => v.lesson_id === les.id).length;
-                                  const lesCardCount = flashcards.filter((c) => c.lesson_id === les.id).length;
-                                  const lesQuizCount = quizQuestions.filter((q) => q.lesson_id === les.id).length;
-                                  const latestAttempt = quizAttempts.find((a) => a.lesson_id === les.id);
+                                  const lesVocabCount = statsByLesson.voc[les.id] || 0;
+                                  const lesCardCount = statsByLesson.crd[les.id] || 0;
+                                  const lesQuizCount = statsByLesson.qz[les.id] || 0;
+                                  const latestAttempt = statsByLesson.att[les.id] || null;
+                                  const lesStatusKey = lessonProgressMap[les.id] || 'not_started';
+                                  const lesStatusMeta = LESSON_STATUS_META[lesStatusKey] || LESSON_STATUS_META.not_started;
                                   const lesSourceFiles = lessonSourceFilesMap[les.id] || [];
 
                                   const mergeOrderIdx = mergeLessonsMode ? selectedMergeLessonIds.indexOf(les.id) : -1;
@@ -4035,6 +4410,9 @@ ${item.text}`
                                           <div className="flex items-center gap-2 flex-wrap">
                                             <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${meta.badgeClass}`}>
                                               {meta.label}
+                                            </span>
+                                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${lesStatusMeta.badgeClass}`}>
+                                              {lesStatusKey === 'completed' ? '✓ ' : ''}{lesStatusMeta.label}
                                             </span>
                                             <span className="text-[11px] text-slate-400">
                                               {lesVocabCount} từ · {lesCardCount} thẻ · {lesQuizCount} câu test
@@ -4330,14 +4708,44 @@ ${item.text}`
               <section className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm p-6 sm:p-8 space-y-5">
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span
-                      className={`px-3 py-1 rounded-full text-xs font-bold border ${
-                        (LEVEL_META[activeLesson.level] || LEVEL_META.foundation).badgeClass
-                      }`}
-                    >
-                      {(LEVEL_META[activeLesson.level] || LEVEL_META.foundation).label} ·{' '}
-                      {(LEVEL_META[activeLesson.level] || LEVEL_META.foundation).de}
-                    </span>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span
+                        className={`px-3 py-1 rounded-full text-xs font-bold border ${
+                          (LEVEL_META[activeLesson.level] || LEVEL_META.foundation).badgeClass
+                        }`}
+                      >
+                        {(LEVEL_META[activeLesson.level] || LEVEL_META.foundation).label} ·{' '}
+                        {(LEVEL_META[activeLesson.level] || LEVEL_META.foundation).de}
+                      </span>
+                      <div className="inline-flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl border border-slate-200 dark:border-slate-700 text-[11px] font-bold">
+                        {[
+                          { id: 'not_started', label: 'Chưa học' },
+                          { id: 'in_progress', label: 'Đang học' },
+                          { id: 'completed', label: '✓ Đã thuộc' },
+                        ].map((stOpt) => {
+                          const curSt = lessonProgressMap[activeLesson.id] || 'not_started';
+                          const active = curSt === stOpt.id;
+                          return (
+                            <button
+                              key={stOpt.id}
+                              type="button"
+                              onClick={() => handleSetLessonStatus(activeLesson.id, stOpt.id)}
+                              className={`px-2.5 py-1 rounded-lg transition ${
+                                active
+                                  ? stOpt.id === 'completed'
+                                    ? 'bg-emerald-600 text-white shadow-sm'
+                                    : stOpt.id === 'in_progress'
+                                    ? 'bg-amber-500 text-white shadow-sm'
+                                    : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-white shadow-sm'
+                                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                              }`}
+                            >
+                              {stOpt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                     <button
                       onClick={() => speakGerman(`${activeLesson.title_de}. ${activeLesson.overview_de}`, ttsRate)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-indigo-100 text-xs font-semibold"
@@ -4567,13 +4975,13 @@ ${item.text}`
 
                             {/* German Content (Tables + Click-to-translate) */}
                             <div className="text-[15px] sm:text-base text-slate-800 dark:text-slate-100">
-                              <RichContent text={sec.content_de} isGerman dictMode={dictMode} onWordClick={handleWordClick} />
+                              <RichContent text={sec.content_de} isGerman dictMode={dictMode} onWordClick={handleWordClick} onPageClick={handleJumpToSourcePage} />
                             </div>
 
                             {/* Vietnamese Content */}
                             {showVn && sec.content_vn && (
                               <div className="bg-slate-50 dark:bg-slate-800/60 border-l-4 border-indigo-400 border border-slate-200/70 dark:border-slate-700 rounded-r-2xl px-4 py-3.5 text-sm text-slate-600 dark:text-slate-300">
-                                <RichContent text={sec.content_vn} mixedGerman dictMode={dictMode} onWordClick={handleWordClick} />
+                                <RichContent text={sec.content_vn} mixedGerman dictMode={dictMode} onWordClick={handleWordClick} onPageClick={handleJumpToSourcePage} />
                               </div>
                             )}
 
@@ -4791,6 +5199,13 @@ ${item.text}`
                                   sectionContentDe={sec.content_de || ''}
                                   sectionContentVn={sec.content_vn || ''}
                                   diagramJson={sec.diagram_json || null}
+                                  extraContext={buildSameLessonContextForTutor({
+                                    activeLesson,
+                                    activeSections,
+                                    currentSectionId: sec.id,
+                                    lessons,
+                                    sections,
+                                  })}
                                   messages={secChatMessages}
                                   onUpdateMessages={handleUpdateAiChat}
                                   onPinToNote={(replyText) => handlePinAiReplyToSectionNote(sec.id, replyText)}
@@ -4840,6 +5255,44 @@ ${item.text}`
                       </article>
                     );
                   })}
+
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-2.5 shadow-sm">
+                    {adjacentLessons.prev ? (
+                      <button
+                        type="button"
+                        onClick={() => openLesson(adjacentLessons.prev.id, 'study')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950 text-xs font-bold text-slate-700 dark:text-slate-200 max-w-[44%]"
+                      >
+                        <ChevronLeft className="w-4 h-4 shrink-0" />
+                        <span className="truncate">Bài trước: {adjacentLessons.prev.title_de}</span>
+                      </button>
+                    ) : <span />}
+
+                    <div className="flex items-center gap-2 ml-auto">
+                      {lessonProgressMap[activeLesson.id] !== 'completed' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleSetLessonStatus(activeLesson.id, 'completed');
+                            showToast('Đã đánh dấu nắm vững bài này!');
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-sm"
+                        >
+                          <CheckCircle2 className="w-4 h-4" /> Đã nắm vững bài này
+                        </button>
+                      )}
+                      {adjacentLessons.next && (
+                        <button
+                          type="button"
+                          onClick={() => openLesson(adjacentLessons.next.id, 'study')}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow-sm max-w-[260px]"
+                        >
+                          <span className="truncate">Bài sau: {adjacentLessons.next.title_de}</span>
+                          <ChevronRight className="w-4 h-4 shrink-0" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -4897,6 +5350,8 @@ ${item.text}`
                 return (
                   <div className="space-y-5">
                     <QuizPanel
+                      key={activeLesson.id}
+                      lessonId={activeLesson.id}
                       questions={activeQuiz}
                       showVn={showVn}
                       ttsRate={ttsRate}
@@ -5007,7 +5462,7 @@ ${item.text}`
                   <option value="all">Tất cả môn học ({flashcards.length} thẻ)</option>
                   {subjects.map((s) => (
                     <option key={s.id} value={s.id}>
-                      {s.title_de} ({flashcards.filter((c) => c.subject_id === s.id).length} thẻ)
+                      {s.title_de} ({cardCountBySubject.total[s.id] || 0} thẻ)
                     </option>
                   ))}
                 </select>
@@ -5071,6 +5526,7 @@ ${item.text}`
                   allQuizQuestions={quizQuestions}
                   subjects={subjects}
                   lessons={lessons}
+                  mockExamAttempts={mockExamAttempts}
                   isAdmin={isAdmin}
                   showVn={showVn}
                   ttsRate={ttsRate}
@@ -5080,6 +5536,7 @@ ${item.text}`
                   onAppendExamQuestions={handleAppendExamQuestions}
                   onDeleteExam={handleDeleteExam}
                   onLogMistakes={handleLogMistakes}
+                  onSaveExamAttempt={handleSaveExamAttempt}
                 />
 
                 {/* Gia sư AI riêng cho Phòng thi thử (Altklausuren) */}
@@ -5109,7 +5566,7 @@ ${item.text}`
                           <option value="all">Tất cả đề thi thử ({mockExamQuestions.length || quizQuestions.length} câu)</option>
                           {mockExams.map((ex) => (
                             <option key={ex.id} value={ex.id}>
-                              {ex.title}
+                              {ex.title_de}
                             </option>
                           ))}
                         </select>
@@ -5145,7 +5602,7 @@ ${item.text}`
                     <SectionAiChat
                       contextKey={examChatKey}
                       contextType="exam"
-                      sectionHeading={activeExamObj ? activeExamObj.title : 'Phòng thi thử tổng hợp (Altklausuren)'}
+                      sectionHeading={activeExamObj ? activeExamObj.title_de : 'Phòng thi thử tổng hợp (Altklausuren)'}
                       extraContext={examContextDigest}
                       messages={examChatMessages}
                       onUpdateMessages={handleUpdateAiChat}
@@ -5255,6 +5712,18 @@ ${item.text}`
             );
           })()}
 
+          {/* ==================== VIEW 7B: FORMULA, LAW § & CASIO CHEAT SHEET ==================== */}
+          {view === 'formulas' && (
+            <FormulaLawSheet
+              subjects={subjects}
+              lessons={lessons}
+              sections={sections}
+              dictMode={dictMode}
+              onWordClick={handleWordClick}
+              onOpenLesson={(lid) => openLesson(lid, 'study')}
+            />
+          )}
+
           {/* ==================== VIEW 8: SETTINGS & BACKUP ==================== */}
           {view === 'settings' && (
             <SettingsView
@@ -5268,11 +5737,15 @@ ${item.text}`
               setShowVn={setShowVn}
               ttsRate={ttsRate}
               setTtsRate={setTtsRate}
+              midtermDate={midtermDate}
+              setMidtermDate={setMidtermDate}
               user={user}
               isAdmin={isAdmin}
-              onOpenAuth={() => setShowAuthModal(true)}
+              onOpenAuth={() => openOverlay('auth', () => setShowAuthModal(true))}
               onSignOut={handleSignOut}
               onExportJson={handleExportJson}
+              onExportFullJsonWithPhotos={handleExportFullJsonWithPhotos}
+              exportingFullBackup={exportingFullBackup}
               onTriggerImportJson={() => importJsonRef.current?.click()}
             />
           )}
@@ -5345,6 +5818,7 @@ ${item.text}`
         <ImportModal
           subjects={subjects}
           existingLessons={existingLessonsForImport}
+          sections={sections}
           defaultSubjectId={importDefaultSubjectId}
           onCreateSubject={handleCreateSubject}
           onOpenExistingLesson={(lessonId) => openLesson(lessonId)}
@@ -5365,6 +5839,8 @@ ${item.text}`
           subject={activeSubject}
           subjects={subjects}
           sections={activeSections}
+          allLessons={lessons}
+          allSections={sections}
           sourceImages={activeSourceImages}
           vocabCount={activeVocabs.length}
           cardCount={activeCards.length}

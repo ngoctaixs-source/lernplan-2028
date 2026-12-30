@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   CheckCircle2,
   XCircle,
@@ -19,6 +19,7 @@ import RichContent from './RichContent';
 function formatAiModelLabel(raw = '') {
   const m = String(raw || '').trim();
   if (!m) return '';
+  if (/^openrouter\//i.test(m)) return `OpenRouter · ${m.replace(/^openrouter\//i, '').split('/').pop()}`;
   if (/o4-mini/i.test(m)) return 'OpenAI · o4-mini';
   if (/gpt-4\.1-mini/i.test(m)) return 'OpenAI · GPT-4.1 mini';
   if (/deepseek-reasoner/i.test(m)) return 'DeepSeek · Reasoner';
@@ -31,7 +32,7 @@ function formatAiModelLabel(raw = '') {
   return m;
 }
 
-function compressHandwrittenPhoto(file, maxWidth = 1400, quality = 0.8) {
+function compressHandwrittenPhoto(file, maxWidth = 1200, quality = 0.72) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Không đọc được ảnh bài làm.'));
@@ -66,6 +67,7 @@ function compressHandwrittenPhoto(file, maxWidth = 1400, quality = 0.8) {
 }
 
 export default function QuizPanel({
+  lessonId = '',
   questions = [],
   showVn = true,
   ttsRate = 1.0,
@@ -76,8 +78,37 @@ export default function QuizPanel({
   onLogMistakes = null,
   onAppendMoreQuiz = null,
 }) {
-  const [mcAnswers, setMcAnswers] = useState({}); // { [qId]: optionIndex }
-  const [essayAnswers, setEssayAnswers] = useState({}); // { [qId]: string }
+  const draftKey = lessonId ? `lernplan2028_quiz_draft_${lessonId}` : '';
+  const [mcAnswers, setMcAnswers] = useState(() => {
+    if (!draftKey) return {};
+    try {
+      return JSON.parse(localStorage.getItem(draftKey) || '{}').mcAnswers || {};
+    } catch {
+      return {};
+    }
+  });
+  const [essayAnswers, setEssayAnswers] = useState(() => {
+    if (!draftKey) return {};
+    try {
+      return JSON.parse(localStorage.getItem(draftKey) || '{}').essayAnswers || {};
+    } catch {
+      return {};
+    }
+  });
+
+  // Tự động lưu nháp bài đang làm -> F5 hoặc iPhone PWA reload không mất câu đã gõ!
+  useEffect(() => {
+    if (!draftKey || submitted) return;
+    try {
+      if (Object.keys(mcAnswers).length === 0 && Object.keys(essayAnswers).length === 0) {
+        localStorage.removeItem(draftKey);
+      } else {
+        localStorage.setItem(draftKey, JSON.stringify({ mcAnswers, essayAnswers, at: Date.now() }));
+      }
+    } catch {
+      // ignore quota
+    }
+  }, [draftKey, mcAnswers, essayAnswers, submitted]);
   const [essayImages, setEssayImages] = useState({}); // { [qId]: { base64, mimeType, dataUrl, name } }
   const [submitted, setSubmitted] = useState(false);
   const [grading, setGrading] = useState(false);
@@ -108,24 +139,49 @@ export default function QuizPanel({
       const nextGradeMap = {};
 
       if (essayQs.length > 0) {
-        const essaysPayload = essayQs.map((q) => ({
-          question_id: String(q.id),
-          question_de: q.question_de || '',
-          model_answer_de: q.model_answer_de || '',
-          user_answer: (essayAnswers[q.id] || '').trim(),
-          image_base64: essayImages[q.id]?.base64 || null,
-          image_mime_type: essayImages[q.id]?.mimeType || 'image/jpeg',
-        }));
+        // Nếu có >= 2 ảnh giấy nháp -> OCR song song từng ảnh riêng trước để tránh vượt trần 4.5MB của Vercel!
+        const photoQs = essayQs.filter((q) => essayImages[q.id]?.base64);
+        const preOcrMap = {};
+        if (photoQs.length >= 2) {
+          setGradingStatus(`Đang đọc OCR song song ${photoQs.length} ảnh giấy nháp...`);
+          await Promise.all(
+            photoQs.map(async (q, i) => {
+              try {
+                const ocrRes = await callGeminiApi('ocr_pdf_page', {
+                  pageNum: i + 1,
+                  image: { base64: essayImages[q.id].base64, mimeType: essayImages[q.id].mimeType || 'image/jpeg' },
+                  existingText: '',
+                });
+                if (ocrRes?.text) preOcrMap[String(q.id)] = ocrRes.text;
+              } catch {
+                // fallback gửi ảnh
+              }
+            })
+          );
+        }
+
+        const essaysPayload = essayQs.map((q) => {
+          const preOcr = preOcrMap[String(q.id)] || '';
+          return {
+            question_id: String(q.id),
+            question_de: q.question_de || '',
+            model_answer_de: q.model_answer_de || '',
+            user_answer: (essayAnswers[q.id] || '').trim(),
+            pre_ocr_text: preOcr || undefined,
+            image_base64: preOcr ? null : essayImages[q.id]?.base64 || null,
+            image_mime_type: essayImages[q.id]?.mimeType || 'image/jpeg',
+          };
+        });
 
         setGradingStatus('AI đang chấm điểm chuẩn Teilpunkte IHK...');
         let data = null;
         try {
           data = await callGeminiApi('grade_quiz', { essays: essaysPayload });
         } catch (firstErr) {
-          if (/429|rate.?limit|tốc độ/i.test(String(firstErr?.message || ''))) {
-            setGradingStatus('Llama 3.3 70B đang chờ nhịp 7 giây (khóa model mạnh, không hạ xuống model yếu)...');
-            await new Promise((r) => setTimeout(r, 7000));
-            setGradingStatus('Đang chấm lại bằng model mạnh...');
+          if (/429|rate.?limit|tốc độ|504|timeout/i.test(String(firstErr?.message || ''))) {
+            setGradingStatus('AI tạm bận, đang tự động thử chấm lại sau 5 giây...');
+            await new Promise((r) => setTimeout(r, 5000));
+            setGradingStatus('Đang chấm lại chuẩn Teilpunkte IHK...');
             data = await callGeminiApi('grade_quiz', { essays: essaysPayload });
           } else {
             throw firstErr;
@@ -181,6 +237,7 @@ export default function QuizPanel({
       setGradeMap(nextGradeMap);
       setFinalScore(avgScore);
       setSubmitted(true);
+      if (draftKey) { try { localStorage.removeItem(draftKey); } catch {} }
 
       if (onSaveAttempt) {
         await onSaveAttempt(avgScore, {
@@ -207,6 +264,7 @@ export default function QuizPanel({
     setFinalScore(null);
     setSubmitted(false);
     setError('');
+    if (draftKey) { try { localStorage.removeItem(draftKey); } catch {} }
   };
 
   const handleAppendQuiz = async () => {

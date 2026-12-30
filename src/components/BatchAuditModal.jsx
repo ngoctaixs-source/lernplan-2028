@@ -19,9 +19,14 @@ import {
   Clock,
 } from 'lucide-react';
 import { callGeminiApi } from '../lib/api';
+import {
+  computePhotosFingerprint,
+  getCachedOcr,
+  saveCachedOcr,
+  buildSmartRelatedLessonsContext,
+} from '../lib/lessonLinker';
 
 const AUDIT_STORAGE_KEY = 'lernplan2028_batch_audit_v3';
-const OCR_CACHE_KEY = 'lernplan2028_ocr_cache_v1';
 const AI_COST_STORAGE_KEY = 'lernplan2028_ai_cost_v1';
 
 // Phát hiện nhanh chữ tiếng Anh lọt vào sơ đồ (diagram_json) hoặc tiêu đề mục
@@ -102,56 +107,6 @@ function addTotalAiCost(deltaUsd) {
     // ignore
   }
   return next;
-}
-
-// =============================================================================
-// CACHE BẢN OCR THUẦN (TRÁNH TỐN TIỀN ĐỌC LẠI ẢNH KHI THỬ LẠI HOẶC QUÉT LẠI)
-// =============================================================================
-function computePhotosFingerprint(photos = []) {
-  if (!Array.isArray(photos) || photos.length === 0) return '';
-  const first = photos[0]?.base64 || '';
-  const last = photos[photos.length - 1]?.base64 || '';
-  return `${photos.length}:${first.length}:${last.length}:${first.slice(0, 48)}:${last.slice(-48)}`;
-}
-
-function getCachedOcr(lessonId, fingerprint) {
-  if (!lessonId || !fingerprint) return '';
-  try {
-    const store = JSON.parse(localStorage.getItem(OCR_CACHE_KEY) || '{}') || {};
-    const entry = store[lessonId];
-    if (entry && entry.fp === fingerprint && typeof entry.text === 'string' && entry.text.length >= 30) {
-      return entry.text;
-    }
-  } catch {
-    // ignore
-  }
-  return '';
-}
-
-function saveCachedOcr(lessonId, fingerprint, text) {
-  if (!lessonId || !fingerprint || !text || text.length < 30) return;
-  try {
-    const store = JSON.parse(localStorage.getItem(OCR_CACHE_KEY) || '{}') || {};
-    store[lessonId] = { fp: fingerprint, text: text.slice(0, 32000), at: Date.now() };
-    const entries = Object.entries(store);
-    if (entries.length > 55) {
-      entries.sort((a, b) => (a[1]?.at || 0) - (b[1]?.at || 0));
-      for (const [oldKey] of entries.slice(0, entries.length - 55)) {
-        delete store[oldKey];
-      }
-    }
-    localStorage.setItem(OCR_CACHE_KEY, JSON.stringify(store));
-  } catch {
-    try {
-      const store = JSON.parse(localStorage.getItem(OCR_CACHE_KEY) || '{}') || {};
-      const entries = Object.entries(store).sort((a, b) => (b[1]?.at || 0) - (a[1]?.at || 0)).slice(0, 20);
-      const trimmed = Object.fromEntries(entries);
-      trimmed[lessonId] = { fp: fingerprint, text: text.slice(0, 28000), at: Date.now() };
-      localStorage.setItem(OCR_CACHE_KEY, JSON.stringify(trimmed));
-    } catch {
-      // ignore
-    }
-  }
 }
 
 function sleep(ms) {
@@ -367,24 +322,18 @@ export default function BatchAuditModal({
     return m;
   }, [subjects]);
 
-  const buildRelatedLessonsDigest = (targetLesson) => {
-    if (!targetLesson?.subject_id) return '';
-    const peers = lessons
-      .filter((l) => l.subject_id === targetLesson.subject_id && l.id !== targetLesson.id)
-      .slice(0, 22);
-    if (!peers.length) return '';
-    return peers
-      .map((p) => {
-        const heads = sections
-          .filter((s) => s.lesson_id === p.id)
-          .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0))
-          .slice(0, 4)
-          .map((s) => String(s.heading_de || '').replace(/^\d+\.\s*/, '').trim())
-          .filter(Boolean);
-        return `- ${p.title_de}${heads.length ? ` [${heads.join(' | ')}]` : ''}`;
-      })
-      .join('\n')
-      .slice(0, 2600);
+  const buildRelatedLessonsDigest = (targetLesson, ocrTextHint = '') => {
+    if (!targetLesson) return '';
+    return buildSmartRelatedLessonsContext({
+      targetTitle: targetLesson.title_de || '',
+      targetText: ocrTextHint,
+      targetSubjectId: targetLesson.subject_id || '',
+      targetLessonId: targetLesson.id,
+      lessons,
+      sections,
+      lessonSourceFilesMap,
+      maxChars: 2800,
+    });
   };
 
   const splitPdfClusters = useMemo(() => {
@@ -644,7 +593,7 @@ export default function BatchAuditModal({
         }
 
         const needsStudyPack = autoFillStudyPack && thinStudyPack;
-        const relatedLessonsDigest = buildRelatedLessonsDigest(lesson);
+        let relatedLessonsDigest = buildRelatedLessonsDigest(lesson);
 
         // TRƯỜNG HỢP A: Bài dán chữ (không có ảnh gốc)
         if (photos.length === 0) {
@@ -742,6 +691,11 @@ export default function BatchAuditModal({
             });
           }
           processed++;
+          setQueuedIdsSet((prev) => {
+            const next = new Set(prev);
+            next.delete(lesson.id);
+            return next;
+          });
           setSessionStats({ processed, total: queue.length, patched: patchedCount, ok: okCount, errors: errCount });
           continue;
         }
@@ -805,19 +759,32 @@ export default function BatchAuditModal({
           });
           okCount++;
           processed++;
+          setQueuedIdsSet((prev) => {
+            const next = new Set(prev);
+            next.delete(lesson.id);
+            return next;
+          });
           setSessionStats({ processed, total: queue.length, patched: patchedCount, ok: okCount, errors: errCount });
           continue;
         }
 
-        // Bước 2: Kiểm tra nhanh cục bộ (0$) trước khi tốn tiền gọi AI thẩm định!
+        // Tính lại cờ ngắn cụt DỰA TRÊN SỐ TRANG ẢNH THẬT + ĐỘ DÀI OCR THẬT vừa đọc (không bị mù do lazy-load!)
+        const actualShortVsPhotos =
+          lesSecs.length <= 2 ||
+          item.totalDeChars < pagesToScan.length * 420 ||
+          item.totalDeChars < Math.round(cleanOcrSource.length * 0.55);
+        const allSectionsText = lesSecs.map((s) => `${s.content_de || ''}\n${s.content_vn || ''}`).join('\n');
+        const hasPageCitations = pagesToScan.length <= 1 || /\[(?:Trang|Seite)\s*\d+/i.test(allSectionsText);
+
+        // Bước 2: Chỉ cho phép bỏ qua AI thẩm định khi đối chiếu ĐỘ DÀI THẬT >= 55% OCR gốc, đủ [Trang X], và sạch 100% cờ lỗi cục bộ!
         const localCleanEnough =
           lesSecs.length >= 3 &&
-          item.totalDeChars >= 1600 &&
+          !actualShortVsPhotos &&
+          hasPageCitations &&
           !item.hasLawBug &&
           !item.hasVerboseBloat &&
           !item.hasJunk &&
-          !englishLeak &&
-          !item.suspiciousShort;
+          !englishLeak;
 
         if (economyMode && localCleanEnough && !needsStudyPack) {
           okCount++;
@@ -826,7 +793,7 @@ export default function BatchAuditModal({
             coverage: 100,
             missingCount: 0,
             costUsd: lessonCostUsd,
-            summary: `Đã kiểm tra cấu trúc/luật/độ dài đạt chuẩn (0$ thẩm định · ${formatUsd(lessonCostUsd)}).`,
+            summary: `Đối chiếu cục bộ đạt chuẩn (${lesSecs.length} mục · phủ ${Math.min(100, Math.round((item.totalDeChars / Math.max(1, cleanOcrSource.length)) * 100))}% OCR · có [Trang X] · 0$ thẩm định).`,
           });
           processed++;
           setQueuedIdsSet((prev) => {
@@ -868,7 +835,7 @@ export default function BatchAuditModal({
           Boolean(auditRes?.has_factual_or_translation_errors) || item.hasLawBug || criticalErrors.length > 0;
         const hasJunkOrDup = Boolean(auditRes?.has_junk_or_duplication) || item.hasJunk;
         const hasBloat = Boolean(auditRes?.has_verbose_law_bloat) || item.hasVerboseBloat;
-        const isStubby = Boolean(auditRes?.is_too_short_or_stubby) || item.suspiciousShort;
+        const isStubby = Boolean(auditRes?.is_too_short_or_stubby) || actualShortVsPhotos;
         const hasMissing =
           auditRes?.is_complete === false ||
           missingItems.length > 0 ||
@@ -897,6 +864,11 @@ export default function BatchAuditModal({
             summary: `${auditRes?.summary_vn || 'Đã thẩm định DE+VN: đủ 100%, chuẩn luật/toán IHK.'} (${formatUsd(lessonCostUsd)})`,
           });
           processed++;
+          setQueuedIdsSet((prev) => {
+            const next = new Set(prev);
+            next.delete(lesson.id);
+            return next;
+          });
           setSessionStats({ processed, total: queue.length, patched: patchedCount, ok: okCount, errors: errCount });
           continue;
         }
@@ -949,6 +921,7 @@ export default function BatchAuditModal({
             .slice(0, 6)
             .join('\n- ');
 
+          relatedLessonsDigest = buildRelatedLessonsDigest(lesson, cleanOcrSource);
           setCurrentStepMsg(`[${idx + 1}/${queue.length}] Pha 2/3: Dựng lại toàn bài kèm [Trang X] & liên kết môn học...`);
 
           const aiRes = await callApiWithRetry(

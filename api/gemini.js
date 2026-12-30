@@ -190,7 +190,12 @@ const IHK_GERMAN_LAW_ACCURACY_RULES = `VERBINDLICHE IHK-FACH-, STEUER-, RECHTS-,
 1. **NULL HALLUZINATION — PFLICHT-SEITENANGABEN [Seite X] / [Trang X] & UNSICHERHEITS-FLAG:**
    - Erfinde NIEMALS Beträge, Freigrenzen (z. B. NIEMALS "5.000 € Jahreshonorar"!), fiktive Beispiel-Honorare oder falsche Paragraphen (z. B. Wohnsitz = § 8 AO, gewöhnlicher Aufenthalt = § 9 AO — NIEMALS "§ 8 EStG"!).
    - **QUELLENBELEG (PFLICHT bei mehrseitigen Unterlagen):** Wenn das Originalmaterial Seitenmarkierungen (\`=== Seite X ===\` oder \`=== Ảnh gốc Trang X ===\`) enthält, kennzeichne zentrale Fakten, Paragraphen, Zahlen, Tabellen und Aufgabenlösungen direkt mit \`[Seite X]\` (in \`content_de\`) bzw. \`[Trang X]\` (in \`content_vn\`), damit der Schüler jede Aussage in 3 Sekunden im Original verifizieren kann!
-   - **UNSICHERHEITS-FLAG (STATT RATEN!):** Ist eine handschriftliche Zahl, Tabelle oder Rechenannahme im Original unleserlich oder unvollständig, rate NIEMALS — schreibe klar \`[Bitte im Original prüfen: ...]\` (DE) bzw. \`[Cần kiểm tra lại bản gốc: ...]\` (VN)!
+   - **UNSICHERHEITS-FLAG & FEHLENDE VERKNÜPFUNGS-DATEN (STATT RATEN!):**
+     * Ist eine handschriftliche Zahl, Tabelle oder Rechenannahme im Original unleserlich, rate NIEMALS — schreibe exakt \`[Bitte im Original prüfen: ...]\` (DE) bzw. \`[Cần kiểm tra lại bản gốc: ...]\` (VN)!
+     * Verweist eine Aufgabe auf Daten/Tabellen einer ANDEREN Lektion, die weder im Originalmaterial noch im Block \`[Bài liên quan: ...]\` stehen, ERFINDE NIEMALS Ersatzzahlen — schreibe exakt \`[Fehlende Daten aus verknüpfter Lektion: ...]\` (DE) bzw. \`[Thiếu dữ liệu từ bài liên quan: ... — hãy gắn liên kết bài gốc rồi cập nhật lại]\` (VN)!
+   - **JAHRES- & GESETZESSTAND-REGEL (KEIN STILLES UMSCHREIBEN DER LEHRER-ZAHLEN!):**
+     * Rechne Aufgaben IMMER exakt mit den Prozentsätzen/Werten, die auf dem Arbeitsblatt des Lehrers abgedruckt sind (z. B. KSK-Satz oder Minijob-Grenze aus dem jeweiligen Prüfungsjahr).
+     * Wenn sich ein gesetzlicher Satz/Grenzwert in einem neueren Jahr geändert hat, ändere NIEMALS heimlich die Aufgabe, sondern ergänze am Ende der Lösung genau 1 klare Hinweiszeile: \`ℹ️ Hinweis zur aktuellen Rechtslage: ...\` (DE) bzw. \`ℹ️ Lưu ý mức luật cập nhật mới nhất: ...\` (VN).
    - Arbeite AUSSCHLIESSLICH mit den echten Zahlen/Fakten aus dem Originaldokument und geltendem deutschem Recht (BGB, HGB, EStG, UStG, KSVG, UrhG, MVStättV/VStättV).
    - Wenn das Lehrer-Arbeitsblatt offensichtlich einen Tippfehler in der Absatznummer hat (z. B. "(4)" statt "(5)" bei § 50a EStG), übernimm den Inhalt fachlich korrekt und füge in Klammern einen kurzen Hinweis ein.
    - Wenn das Arbeitsblatt gezielte Lücken hat (z. B. "(_________)" oder leere Felder "Antwort:" / "MERKE:"), FÜLLE diese Lücken fachlich korrekt aus!
@@ -254,9 +259,10 @@ function scoreOpenRouterVision(m) {
   if (m.inPrice > 2.2 || m.outPrice > 9.0) return -1;
   const vBonus = extractMinorVer(id) * 0.4;
   let score = 50;
-  if (/^google\/gemini-3(\.\d+)?-flash(?!.*lite)/.test(id)) score = 140 + vBonus;
-  else if (/^google\/gemini-2\.5-flash(?!.*lite)/.test(id)) score = 132;
-  else if (/^openai\/gpt-4\.1-mini$/.test(id)) score = 128;
+  // Giữ độ chính xác OCR viết tay/số liệu cao: gpt-4.1-mini & gemini-3.x/2.5-flash luôn đứng đầu (KHÔNG hạ xuống flash-lite!)
+  if (/^openai\/gpt-4\.1-mini$/.test(id)) score = 148;
+  else if (/^google\/gemini-3(\.\d+)?-flash(?!.*lite)/.test(id)) score = 142 + vBonus;
+  else if (/^google\/gemini-2\.5-flash(?!.*lite)/.test(id)) score = 136;
   else if (/^openai\/gpt-5(\.\d+)?-mini$/.test(id)) score = 126 + vBonus;
   else if (/^google\/gemini-3(\.\d+)?-flash-lite/.test(id)) score = 118 + vBonus;
   else if (/^google\/gemini-2\.5-flash-lite/.test(id)) score = 115;
@@ -493,13 +499,19 @@ async function requestOpenRouterModel(
     return { ok: false, status: 0, error: `[OpenRouter/${model}] Lỗi mạng/timeout: ${netErr.message}` };
   }
 
-  if (!res.ok && res.status === 400 && /json|response_format|reasoning/i.test(data?.error?.message || '')) {
-    const retry = await attempt(false, false);
-    if (retry.netErr) {
-      return { ok: false, status: 0, error: `[OpenRouter/${model}] Lỗi mạng/timeout: ${retry.netErr.message}` };
+  if (!res.ok && res.status === 400) {
+    const errText = String(data?.error?.message || '');
+    const badReasoning = /reasoning/i.test(errText);
+    const badJsonFmt = /json|response_format/i.test(errText);
+    if (badReasoning || (expectJson && badJsonFmt)) {
+      // Nếu chỉ bị từ chối tham số reasoning -> giữ nguyên expectJson để không mất khóa JSON!
+      const retry = await attempt(badJsonFmt ? false : expectJson, false);
+      if (retry.netErr) {
+        return { ok: false, status: 0, error: `[OpenRouter/${model}] Lỗi mạng/timeout: ${retry.netErr.message}` };
+      }
+      res = retry.res;
+      data = retry.data;
     }
-    res = retry.res;
-    data = retry.data;
   }
 
   if (!res.ok) {
@@ -985,7 +997,7 @@ export default async function handler(req, res) {
     const t0 = Date.now();
     const report = {
       ok: false,
-      version: 'v31-openrouter-budget-smart',
+      version: 'v32-final-reliable',
       activeEngine: null,
       openrouterConfigured: Boolean(orKey),
       latencyMs: null,
@@ -1225,9 +1237,9 @@ ANTWORTE NUR ALS VALIDES JSON:
 
       const hasBigContext = hasHighContextProvider();
       const safeRelatedBlock = relatedLessonsDigest?.trim()
-        ? `\n\nFACH-KONTEXT — BEREITS GELERNTE LEKTIONEN IM SELBEN FACH (NUR für sinnvolle Querverweise / Kontinuität bei Teil 1 ↔ Teil 2 oder verwandten §§ nutzen — KEINE erfundenen Fakten!):\n${String(
+        ? `\n\nFACH-KONTEXT & ECHTE DATEN AUS VERKNÜPFTEN LEKTIONEN (VERBINDLICH BEI TEIL 1 ↔ TEIL 2 ODER FOLGEAUFGABEN! Nutze die echten Zahlen/Situationen aus dem Block "[Bài liên quan: ...]" statt irgendetwas zu erfinden!):\n${String(
             relatedLessonsDigest
-          ).slice(0, hasBigContext ? 3200 : 1200)}\n-> Wenn diese neue Lektion direkt auf eine frühere Lektion aufbaut (z. B. Teil 1 ↔ Teil 2, gleiche Formel, verwandter Paragraph), füge am Ende der passenden Sektion einen kurzen Querverweis ein: "**🔗 Verknüpfung:** ..." (in content_de) bzw. "**🔗 Liên kết bài liên quan:** ..." (in content_vn).`
+          ).slice(0, hasBigContext ? 3600 : 1400)}\n-> Wenn diese Lektion direkt auf eine frühere Lektion aufbaut (z. B. Teil 1 ↔ Teil 2, gleiche Firma, gleiche Formel, verwandter §), zitiere die übernommenen Zahlen sauber und füge am Ende der passenden Sektion ein: "**🔗 Verknüpfung:** ..." (DE) bzw. "**🔗 Liên kết bài liên quan:** ..." (VN).`
         : '';
 
       const safeSourceText = rawText.trim().slice(0, hasBigContext ? 36000 : 12000);
@@ -1340,7 +1352,7 @@ ${
         // Luôn dùng tầng Strong tốc độ cao (gemini-3.8-flash / gpt-4.1-mini) cho soạn bài JSON dài để tránh 504 timeout Vercel!
         preferReasoning: false,
         strictStrong: true,
-        maxTokens: 6800,
+        maxTokens: 8500,
         temperature: isCalcLesson ? 0.05 : 0.15,
       });
 
@@ -1425,9 +1437,10 @@ ANTWORTE NUR ALS VALIDES JSON:
       const result = await callGemini({
         parts: [{ text: prompt }],
         expectJson: true,
-        strictStrong: false,
-        fastPack: true,
-        maxTokens: 1400,
+        preferReasoning: false,
+        strictStrong: true,
+        fastPack: false,
+        maxTokens: 1800,
         temperature: 0.05,
       });
       return res.status(200).json({ data: result });
@@ -1562,7 +1575,7 @@ ANTWORTE AUSSCHLIESSLICH MIT VALIDEM JSON:
   ]
 }`;
 
-      const result = await callGemini({ parts: [{ text: prompt }], expectJson: true, fastPack: true, maxTokens: 4500 });
+      const result = await callGemini({ parts: [{ text: prompt }], expectJson: true, fastPack: true, maxTokens: 6200 });
       return res.status(200).json({ data: result });
     }
 
@@ -1570,10 +1583,14 @@ ANTWORTE AUSSCHLIESSLICH MIT VALIDEM JSON:
     // ACTION 2: NẠP ĐỀ THI CŨ (ALTKLAUSUREN)
     // =========================================================================
     if (action === 'import_exam_batch') {
-      const { rawText = '', images = [], examTitle = '', startNumber = 1 } = payload || {};
+      const { rawText = '', solutionText = '', images = [], examTitle = '', startNumber = 1 } = payload || {};
       if (!rawText.trim() && (!Array.isArray(images) || images.length === 0)) {
         return res.status(400).json({ error: 'Vui lòng dán nội dung đề thi hoặc tải ảnh trang đề thi.' });
       }
+
+      const safeSolBlock = solutionText?.trim()
+        ? `\n\nOFFIZIELLE LÖSUNGSHINWEISE / MUSTERLÖSUNG (VERBINDLICH übernehmen und exakt darauf abstimmen!):\n${solutionText.trim().slice(0, 12000)}`
+        : '';
 
       const prompt = `Du digitalisierst echte IHK-Altklausuren für den Beruf "Veranstaltungskaufmann" (Deutsch + Vietnamesisch).
 Prüfung: "${examTitle}"
@@ -1581,7 +1598,8 @@ Startnummer der Aufgaben: ${startNumber}
 
 AUFGABE:
 Extrahiere JEDE Aufgabe aus dem Text / den angehängten Klausurseiten sauber und vollständig.
-- Behalte Tabellen (als Markdown-Tabellen), Zahlen, Paragraphen und Situationsbeschreibungen exakt bei!
+- **SELBSTSTÄNDIGKEIT (SEHR WICHTIG!):** Wenn mehrere Teilaufgaben (z. B. Aufgabe 1a, 1b, 1c) auf einer gemeinsamen Ausgangssituation, Tabelle oder einem Beleg beruhen, füge die relevanten Situationsdaten/Zahlen knapp in JEDER betroffenen Aufgabe mit ein, damit keine Aufgabe beim Mischen verwaist!
+- Behalte Tabellen (als Markdown-Tabellen), Zahlen, Paragraphen und Situationsbeschreibungen exakt bei — ERFINDE KEINE Zahlen!
 - Multiple-Choice -> q_type: "mc" mit options und correct_index.
 - Offene Text-, Rechen- oder Zeichnungsaufgabe -> q_type: "essay" mit ausführlicher IHK-Musterlösung (inkl. Rechenweg UND Casio fx-580VN X Tastenfolge in model_answer_vn!).
 - Schätze realistische IHK-Punkte (5, 10, 15 oder 20) oder übernimm Originalpunkte.
@@ -1594,12 +1612,12 @@ ANTWORTE NUR ALS VALIDES JSON:
       "section_label": "Aufgabe ${startNumber} · Thema",
       "q_type": "essay",
       "points": 10,
-      "question_de": "Vollständige Originalaufgabe",
+      "question_de": "Vollständige Originalaufgabe (inkl. relevanter Situationsdaten)",
       "question_vn": "Bản dịch tiếng Việt rõ ràng",
       "options": [],
       "correct_index": null,
       "model_answer_de": "Vollständige IHK-Musterlösung mit Rechenweg",
-      "model_answer_vn": "Bài mẫu tiếng Việt",
+      "model_answer_vn": "Bài mẫu tiếng Việt (+ phím Casio fx-580VN X nếu có tính toán)",
       "explanation_de": "Prüferhinweis DE",
       "explanation_vn": "Lưu ý ăn điểm / bẫy đề IHK VN",
       "diagram_json": null
@@ -1607,7 +1625,7 @@ ANTWORTE NUR ALS VALIDES JSON:
   ]
 }
 
-${rawText.trim() ? `KLAUSUR-TEXT:\n${rawText.trim()}` : 'Lies alle Aufgaben vollständig aus den angehängten Prüfungsseiten aus.'}`;
+${rawText.trim() ? `KLAUSUR-TEXT:\n${rawText.trim().slice(0, 24000)}` : 'Lies alle Aufgaben vollständig aus den angehängten Prüfungsseiten aus.'}${safeSolBlock}`;
 
       const parts = [{ text: prompt }];
       if (Array.isArray(images)) {
@@ -1620,8 +1638,10 @@ ${rawText.trim() ? `KLAUSUR-TEXT:\n${rawText.trim()}` : 'Lies alle Aufgaben voll
       const result = await callGemini({
         parts,
         expectJson: true,
-        preferReasoning: isCalcExam,
+        // Luôn dùng tầng Strong nhanh (gpt-4.1-mini) để không dính 504 timeout Vercel khi số hóa đề dài!
+        preferReasoning: false,
         strictStrong: true,
+        maxTokens: 8200,
         temperature: isCalcExam ? 0.05 : 0.15,
       });
       return res.status(200).json({ data: result });
@@ -1659,38 +1679,39 @@ ANTWORTE NUR ALS VALIDES JSON:
       const { essays = [] } = payload || {};
       if (!essays.length) return res.status(200).json({ data: { results: [] } });
 
-      const transcribedEssays = [];
-      for (let idx = 0; idx < essays.length; idx++) {
-        const e = essays[idx];
-        let handwrittenTranscript = '';
-        if (e.image_base64) {
-          try {
-            const ocrPrompt = `Du bist ein präzises OCR-System für handgeschriebene Prüfungsantworten (Veranstaltungskaufmann IHK).
+      // Đọc OCR song song toàn bộ ảnh giấy nháp để tiết kiệm 3x thời gian & tránh 504 Timeout Vercel!
+      const transcribedEssays = await Promise.all(
+        essays.map(async (e, idx) => {
+          let handwrittenTranscript = String(e.pre_ocr_text || '').trim();
+          if (!handwrittenTranscript && e.image_base64) {
+            try {
+              const ocrPrompt = `Du bist ein präzises OCR-System für handgeschriebene Prüfungsantworten (Veranstaltungskaufmann IHK).
 Schreibe ALLES, was der Prüfling geschrieben oder gezeichnet hat, WORT- UND ZAHLENGETREU ab — korrigiere KEINE Fehler des Prüflings!
 Antworte NUR mit der reinen Transkription.`;
-            const ocrRes = await callGeminiWithMeta({
-              parts: [
-                { text: ocrPrompt },
-                { inlineData: { mimeType: e.image_mime_type || 'image/jpeg', data: e.image_base64 } },
-              ],
-              expectJson: false,
-              maxTokens: 2000,
-              temperature: 0.05,
-            });
-            handwrittenTranscript = String(ocrRes?.data || '').trim();
-          } catch {
-            handwrittenTranscript = '(Ảnh bài làm bị mờ hoặc lỗi đọc OCR tạm thời — chỉ chấm phần chữ đã gõ nếu có)';
+              const ocrRes = await callGeminiWithMeta({
+                parts: [
+                  { text: ocrPrompt },
+                  { inlineData: { mimeType: e.image_mime_type || 'image/jpeg', data: e.image_base64 } },
+                ],
+                expectJson: false,
+                maxTokens: 2000,
+                temperature: 0.05,
+              });
+              handwrittenTranscript = String(ocrRes?.data || '').trim();
+            } catch {
+              handwrittenTranscript = '(Ảnh bài làm bị mờ hoặc lỗi đọc OCR tạm thời — chỉ chấm phần chữ đã gõ nếu có)';
+            }
           }
-        }
-        transcribedEssays.push({
-          index: idx + 1,
-          question_id: e.question_id,
-          question_de: e.question_de || '',
-          model_answer_de: e.model_answer_de || '',
-          typed_answer: e.user_answer || '(Không gõ chữ)',
-          handwritten_transcript: handwrittenTranscript || null,
-        });
-      }
+          return {
+            index: idx + 1,
+            question_id: String(e.question_id),
+            question_de: e.question_de || '',
+            model_answer_de: e.model_answer_de || '',
+            typed_answer: e.user_answer || '(Không gõ chữ)',
+            handwritten_transcript: handwrittenTranscript || null,
+          };
+        })
+      );
 
       const gradingPrompt = `Du bist ein erfahrener, fairer, aber fachlich sehr genauer **IHK-Prüfer** für "Veranstaltungskaufmann / Veranstaltungskauffrau" (Deutsch + Vietnamesisch).
 Bewerte die folgenden offenen Aufgaben streng nach echtem IHK-Teilpunkte-System!
@@ -1728,9 +1749,10 @@ ANTWORTE AUSSCHLIESSLICH MIT VALIDEM JSON:
 }`;
 
       const result = await callGemini({
-        parts: [{ text: gradingPrompt }],
+        parts: [{ text: gradingPrompt + '\nPFLICHT: Gib im Array "results" für JEDE einzelne question_id aus der AUFGABENLISTE ein Ergebnis zurück!' }],
         expectJson: true,
-        preferReasoning: true,
+        // Dùng tầng Strong tốc độ cao (gpt-4.1-mini, ~10-18s) để KHÔNG BAO GIỜ dính 504 Timeout khi chấm đề thi thử nhiều câu!
+        preferReasoning: false,
         strictStrong: true,
         maxTokens: 6500,
         temperature: 0.05,
@@ -1938,7 +1960,7 @@ NGUYÊN TẮC TRẢ LỜI BẮT BUỘC:
       const { data: replyText, model: usedModel, usage } = await callGeminiWithMeta({
         chatMessages,
         expectJson: false,
-        preferReasoning: isCalcChat,
+        preferReasoning: false,
         strictStrong: true,
         maxTokens: 3200,
         temperature: isCalcChat ? 0.08 : 0.28,

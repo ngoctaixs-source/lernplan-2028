@@ -58,6 +58,7 @@ function compressChatImage(file, maxWidth = 1280, quality = 0.78) {
 function formatAiModelLabel(raw = '') {
   const m = String(raw || '').trim();
   if (!m) return '';
+  if (/^openrouter\//i.test(m)) return `OpenRouter · ${m.replace(/^openrouter\//i, '').split('/').pop()}`;
   if (/o4-mini/i.test(m)) return 'OpenAI · o4-mini';
   if (/gpt-4\.1-mini/i.test(m)) return 'OpenAI · GPT-4.1 mini';
   if (/deepseek-reasoner/i.test(m)) return 'DeepSeek · Reasoner';

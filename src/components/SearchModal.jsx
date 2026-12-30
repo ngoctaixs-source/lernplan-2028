@@ -62,8 +62,8 @@ export default function SearchModal({
   }, [lessons]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/70 backdrop-blur-sm p-4 pt-12 sm:pt-20 overflow-y-auto">
-      <div className="bg-white dark:bg-slate-900 w-full max-w-2xl rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+    <div onClick={onClose} className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/70 backdrop-blur-sm p-4 pt-12 sm:pt-20 overflow-y-auto cursor-pointer">
+      <div onClick={(e) => e.stopPropagation()} className="cursor-default bg-white dark:bg-slate-900 w-full max-w-2xl rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
         <div className="flex items-center gap-3 px-4 py-3.5 border-b border-slate-200 dark:border-slate-800">
           <Search className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0" />
           <input

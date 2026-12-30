@@ -374,7 +374,7 @@ function findClosingDollar(str, startIdx) {
   return -1;
 }
 
-function renderClickableInline(text, clickMode, onWordClick, contextText, keyPrefix = 'in') {
+function renderClickableInline(text, clickMode, onWordClick, contextText, keyPrefix = 'in', onPageClick = null) {
   if (!text) return null;
   const nodes = [];
   let plainBuf = '';
@@ -429,6 +429,65 @@ function renderClickableInline(text, clickMode, onWordClick, contextText, keyPre
       }
     }
 
+    // 3B. Clickable Page Citation `[Trang X]` / `[Seite X]` & Verification Warning Badges `[Cần kiểm tra...]` / `[Thiếu dữ liệu...]`
+    if (text[i] === '[') {
+      const closeBr = text.indexOf(']', i + 1);
+      if (closeBr !== -1 && closeBr - i <= 220) {
+        const bracketInner = text.slice(i + 1, closeBr).trim();
+        const pageMatch = bracketInner.match(/^(?:Trang|Seite|Tr\.?|S\.?)\s*(\d+)(?:\s*[-–,]\s*\d+)*$/i);
+        if (pageMatch) {
+          const pageNum = Number(pageMatch[1]);
+          flushPlain();
+          if (onPageClick && pageNum >= 1) {
+            nodes.push(
+              <button
+                key={`${keyPrefix}-pg${k++}`}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onPageClick(pageNum);
+                }}
+                title={`Mở ngay ảnh bản gốc Trang ${pageNum} để đối chiếu`}
+                className="inline-flex items-center px-1.5 py-0.5 mx-0.5 rounded-md bg-sky-100 dark:bg-sky-950/80 hover:bg-sky-600 hover:text-white text-sky-800 dark:text-sky-300 border border-sky-300/80 dark:border-sky-700/80 text-[0.78em] font-extrabold align-baseline transition cursor-pointer"
+              >
+                📄 {bracketInner}
+              </button>
+            );
+          } else {
+            nodes.push(
+              <span
+                key={`${keyPrefix}-pg${k++}`}
+                className="inline-flex items-center px-1.5 py-0.5 mx-0.5 rounded-md bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 text-[0.78em] font-bold align-baseline"
+              >
+                {bracketInner}
+              </span>
+            );
+          }
+          i = closeBr + 1;
+          continue;
+        }
+        const isWarnFlag = /^(?:Cần kiểm tra|Bitte im Original prüfen|Thiếu dữ liệu|Fehlende Daten|UNLESERLICH)/i.test(bracketInner);
+        if (isWarnFlag) {
+          flushPlain();
+          const isMissingLink = /^(?:Thiếu dữ liệu|Fehlende Daten)/i.test(bracketInner);
+          nodes.push(
+            <span
+              key={`${keyPrefix}-wf${k++}`}
+              className={`inline-flex items-center px-2 py-0.5 mx-0.5 rounded-lg text-[0.82em] font-extrabold border align-baseline ${
+                isMissingLink
+                  ? 'bg-rose-100 dark:bg-rose-950/80 text-rose-800 dark:text-rose-200 border-rose-400 dark:border-rose-700'
+                  : 'bg-amber-100 dark:bg-amber-950/80 text-amber-900 dark:text-amber-200 border-amber-400 dark:border-amber-700'
+              }`}
+            >
+              ⚠️ {bracketInner}
+            </span>
+          );
+          i = closeBr + 1;
+          continue;
+        }
+      }
+    }
+
     // 4. Inline code / Casio keystrokes `...`
     if (text[i] === '`') {
       const closeIdx = text.indexOf('`', i + 1);
@@ -455,7 +514,7 @@ function renderClickableInline(text, clickMode, onWordClick, contextText, keyPre
         const inner = text.slice(i + 2, closeIdx);
         nodes.push(
           <strong key={`${keyPrefix}-b${k++}`} className="font-bold text-slate-900 dark:text-white">
-            {renderClickableInline(inner, clickMode, onWordClick, contextText || text, `${keyPrefix}b${k}`)}
+            {renderClickableInline(inner, clickMode, onWordClick, contextText || text, `${keyPrefix}b${k}`, onPageClick)}
           </strong>
         );
         i = closeIdx + 2;
@@ -477,7 +536,7 @@ function renderClickableInline(text, clickMode, onWordClick, contextText, keyPre
         const inner = text.slice(i + 1, closeIdx);
         nodes.push(
           <em key={`${keyPrefix}-em${k++}`} className="italic text-slate-600 dark:text-slate-300">
-            {renderClickableInline(inner, clickMode, onWordClick, contextText || text, `${keyPrefix}em${k}`)}
+            {renderClickableInline(inner, clickMode, onWordClick, contextText || text, `${keyPrefix}em${k}`, onPageClick)}
           </em>
         );
         i = closeIdx + 1;
@@ -530,6 +589,7 @@ export default function RichContent({
   mixedGerman = false,
   dictMode = false,
   onWordClick = null,
+  onPageClick = null,
   className = '',
 }) {
   if (!text) return null;
@@ -692,7 +752,7 @@ export default function RichContent({
               : 'text-sm sm:text-base font-extrabold text-indigo-700 dark:text-indigo-300 pt-1';
           return (
             <h3 key={bIdx} className={`${sizeCls} leading-snug`}>
-              {renderClickableInline(block.text, clickMode, onWordClick, block.text, `h${bIdx}`)}
+              {renderClickableInline(block.text, clickMode, onWordClick, block.text, `h${bIdx}`, onPageClick)}
             </h3>
           );
         }
@@ -705,7 +765,7 @@ export default function RichContent({
             >
               {block.lines.map((ql, qIdx) => (
                 <p key={qIdx} className="leading-relaxed">
-                  {renderClickableInline(ql, clickMode, onWordClick, ql, `q${bIdx}-${qIdx}`)}
+                  {renderClickableInline(ql, clickMode, onWordClick, ql, `q${bIdx}-${qIdx}`, onPageClick)}
                 </p>
               ))}
             </blockquote>
@@ -723,7 +783,7 @@ export default function RichContent({
                   <tr className="bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">
                     {block.data.headers.map((h, hIdx) => (
                       <th key={hIdx} className="px-3.5 py-2.5 font-bold text-slate-900 dark:text-slate-100">
-                        {renderClickableInline(h, clickMode, onWordClick, text, `th${bIdx}-${hIdx}`)}
+                        {renderClickableInline(h, clickMode, onWordClick, text, `th${bIdx}-${hIdx}`, onPageClick)}
                       </th>
                     ))}
                   </tr>
@@ -733,7 +793,7 @@ export default function RichContent({
                     <tr key={rIdx} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
                       {row.map((cell, cIdx) => (
                         <td key={cIdx} className="px-3.5 py-2.5 text-slate-800 dark:text-slate-200 align-top">
-                          {renderClickableInline(cell, clickMode, onWordClick, text, `td${bIdx}-${rIdx}-${cIdx}`)}
+                          {renderClickableInline(cell, clickMode, onWordClick, text, `td${bIdx}-${rIdx}-${cIdx}`, onPageClick)}
                         </td>
                       ))}
                     </tr>
@@ -749,7 +809,7 @@ export default function RichContent({
             <ul key={bIdx} className="list-disc pl-5 space-y-1.5">
               {block.items.map((item, idx) => (
                 <li key={idx} className="leading-relaxed">
-                  {renderClickableInline(item, clickMode, onWordClick, item, `li${bIdx}-${idx}`)}
+                  {renderClickableInline(item, clickMode, onWordClick, item, `li${bIdx}-${idx}`, onPageClick)}
                 </li>
               ))}
             </ul>
@@ -765,7 +825,7 @@ export default function RichContent({
                     {item.num}.
                   </span>
                   <div className="flex-1 min-w-0">
-                    {renderClickableInline(item.text, clickMode, onWordClick, item.text, `ol${bIdx}-${idx}`)}
+                    {renderClickableInline(item.text, clickMode, onWordClick, item.text, `ol${bIdx}-${idx}`, onPageClick)}
                   </div>
                 </div>
               ))}
@@ -775,7 +835,7 @@ export default function RichContent({
 
         return (
           <p key={bIdx} className="leading-relaxed">
-            {renderClickableInline(block.text, clickMode, onWordClick, block.text, `p${bIdx}`)}
+            {renderClickableInline(block.text, clickMode, onWordClick, block.text, `p${bIdx}`, onPageClick)}
           </p>
         );
       })}

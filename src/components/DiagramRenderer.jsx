@@ -44,14 +44,34 @@ function SingleTKonto({
   const rightRows = Array.isArray(haben) ? haben : [];
   const maxRows = Math.max(leftRows.length, rightRows.length, 1);
 
-  const calcSum = (rows) => {
+  const calcNumSum = (rows) => {
     const nums = rows.map((r) => parseGermanNumber(r?.amount)).filter((n) => Number.isFinite(n));
-    if (!nums.length) return '';
-    return formatGermanEuro(nums.reduce((a, b) => a + b, 0));
+    if (!nums.length) return NaN;
+    return nums.reduce((a, b) => a + b, 0);
   };
 
-  const sumL = totalLeft || calcSum(leftRows);
-  const sumR = totalRight || calcSum(rightRows);
+  const numSumL = calcNumSum(leftRows);
+  const numSumR = calcNumSum(rightRows);
+  const sumL = totalLeft || (Number.isFinite(numSumL) ? formatGermanEuro(numSumL) : '');
+  const sumR = totalRight || (Number.isFinite(numSumR) ? formatGermanEuro(numSumR) : '');
+
+  // Kiểm toán tự động bằng code thuần (0$): phát hiện lệch Soll != Haben / Aktiva != Passiva trên Bilanz hoặc T-Konto đã khóa sổ (có Saldo/SBK/GuV)
+  const effectiveNumL = totalLeft ? parseGermanNumber(totalLeft) : numSumL;
+  const effectiveNumR = totalRight ? parseGermanNumber(totalRight) : numSumR;
+  const isClosedOrBilanz =
+    /aktiva|bilanz/i.test(`${leftHeader} ${account}`) ||
+    [...leftRows, ...rightRows].some((r) => /\b(saldo|sbk|ebk|guv|schlussbestand|gewinn|verlust)\b/i.test(String(r?.label || '')));
+  const hasBalanceMismatch =
+    isClosedOrBilanz &&
+    leftRows.length > 0 &&
+    rightRows.length > 0 &&
+    Number.isFinite(effectiveNumL) &&
+    Number.isFinite(effectiveNumR) &&
+    Math.abs(effectiveNumL - effectiveNumR) > 0.05;
+  const hasRowSumMismatchLeft =
+    Boolean(totalLeft) && Number.isFinite(numSumL) && Number.isFinite(effectiveNumL) && Math.abs(numSumL - effectiveNumL) > 0.05;
+  const hasRowSumMismatchRight =
+    Boolean(totalRight) && Number.isFinite(numSumR) && Number.isFinite(effectiveNumR) && Math.abs(numSumR - effectiveNumR) > 0.05;
   const showBuchhalternaseLeft = leftRows.length < rightRows.length;
   const showBuchhalternaseRight = rightRows.length < leftRows.length;
 
@@ -137,6 +157,15 @@ function SingleTKonto({
               {sumR || '—'}
             </span>
           </div>
+        </div>
+      )}
+      {(hasBalanceMismatch || hasRowSumMismatchLeft || hasRowSumMismatchRight) && (
+        <div className="px-3.5 py-2 bg-rose-50 dark:bg-rose-950/70 border-t border-rose-300 dark:border-rose-800 text-[11px] font-bold text-rose-700 dark:text-rose-200">
+          ⚠️ Cảnh báo kiểm toán tự động:{' '}
+          {hasBalanceMismatch
+            ? `Hai vế ${leftHeader} (${formatGermanEuro(effectiveNumL)}) ≠ ${rightHeader} (${formatGermanEuro(effectiveNumR)}) lệch ${formatGermanEuro(Math.abs(effectiveNumL - effectiveNumR))}`
+            : `Tổng cộng dòng tính thực tế (${formatGermanEuro(hasRowSumMismatchLeft ? numSumL : numSumR)}) chưa khớp dòng Summe`}
+          {' — hãy bấm nút [Trang X] để đối chiếu ảnh gốc!'}
         </div>
       )}
     </div>

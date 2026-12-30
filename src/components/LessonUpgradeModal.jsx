@@ -15,6 +15,12 @@ import {
   Plus,
 } from 'lucide-react';
 import { callGeminiApi } from '../lib/api';
+import {
+  computePhotosFingerprint,
+  getCachedOcr,
+  saveCachedOcr,
+  buildSmartRelatedLessonsContext,
+} from '../lib/lessonLinker';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -27,8 +33,11 @@ async function callApiWithRetry(action, payload, { maxRetries = 2, onWait = null
       return await callGeminiApi(action, payload);
     } catch (err) {
       const msg = String(err?.message || '');
+      if (/\(413\)|\(402\)|\(404\)|request too large|insufficient credits|no provider serves/i.test(msg)) {
+        throw err;
+      }
       const isRetryable =
-        /429|rate.?limit|quota|too many|503|overloaded|timeout|network|fetch/i.test(msg);
+        /\(429\)|rate.?limit|too many|504|503|502|overloaded|timeout|network|fetch/i.test(msg);
       if (!isRetryable || attempt >= maxRetries) {
         throw err;
       }
@@ -153,6 +162,8 @@ export default function LessonUpgradeModal({
   subject,
   subjects = [],
   sections = [],
+  allLessons = [],
+  allSections = [],
   sourceImages = [],
   vocabCount = 0,
   cardCount = 0,
@@ -173,6 +184,7 @@ export default function LessonUpgradeModal({
   const [reuseSavedPhotos, setReuseSavedPhotos] = useState(sourceImages.length > 0);
   const [keepOriginalTitle, setKeepOriginalTitle] = useState(true);
   const [extraNote, setExtraNote] = useState('');
+  const [manualLinkedLessonIds, setManualLinkedLessonIds] = useState([]);
 
   // Optional new materials (PDF / Photos)
   const [newPdfFile, setNewPdfFile] = useState(null);
@@ -239,38 +251,58 @@ export default function LessonUpgradeModal({
         .join('\n\n')
         .trim();
 
-      // 1. Đọc lại TOÀN BỘ ảnh bản gốc đã lưu trong bài (tối đa 10 trang) — NGUỒN SẠCH 100%, không bám theo bản tóm tắt cũ!
+      // 1. Đọc lại TOÀN BỘ ảnh bản gốc (tự dùng OCR cache 0$ nếu có, chưa có thì đọc song song 3 trang/lượt!)
       if (updateMode === 'rewrite' && reuseSavedPhotos && sourceImages.length > 0) {
         const savedDataImgs = sourceImages
           .map((im, idx) => ({ ...im, parsed: parseDataUrl(im.url), idx }))
           .filter((im) => im.parsed)
           .slice(0, 10);
 
-        let ocrSuccessCount = 0;
-        for (let i = 0; i < savedDataImgs.length; i++) {
-          const item = savedDataImgs[i];
-          setProgressPct(10 + Math.round(((i + 1) / Math.max(1, savedDataImgs.length)) * 28));
-          setStatusMsg(`Đang đọc OCR sạch ${item.label || `Trang ${i + 1}`} (${i + 1}/${savedDataImgs.length})...`);
-          try {
-            const ocrRes = await callApiWithRetry(
-              'ocr_pdf_page',
-              {
-                pageNum: i + 1,
-                image: { base64: item.parsed.base64, mimeType: item.parsed.mimeType },
-                existingText: '',
-              },
-              { onWait: (m) => setStatusMsg(m) }
+        const fp = computePhotosFingerprint(savedDataImgs.map((x) => ({ base64: x.parsed.base64 })));
+        const cachedText = getCachedOcr(lesson.id, fp);
+
+        if (cachedText) {
+          setProgressPct(36);
+          setStatusMsg('Đã dùng lại bản OCR gốc đã lưu trên máy (0$)...');
+          freshSourceChunks.push(cachedText);
+        } else {
+          const ocrByIdx = new Array(savedDataImgs.length).fill('');
+          let doneCnt = 0;
+          for (let start = 0; start < savedDataImgs.length; start += 3) {
+            const slice = savedDataImgs.slice(start, start + 3);
+            setStatusMsg(`Đang đọc OCR song song trang ${start + 1}–${Math.min(savedDataImgs.length, start + 3)}/${savedDataImgs.length}...`);
+            await Promise.all(
+              slice.map(async (item, offset) => {
+                const i = start + offset;
+                try {
+                  const ocrRes = await callApiWithRetry(
+                    'ocr_pdf_page',
+                    {
+                      pageNum: i + 1,
+                      image: { base64: item.parsed.base64, mimeType: item.parsed.mimeType },
+                      existingText: '',
+                    },
+                    { onWait: (m) => setStatusMsg(m) }
+                  );
+                  if (ocrRes?.text) {
+                    ocrByIdx[i] = `=== Seite ${i + 1} (${item.label || `Trang ${i + 1}`}) ===\n${ocrRes.text}`;
+                  }
+                } catch {
+                  // tiếp tục trang khác
+                } finally {
+                  doneCnt += 1;
+                  setProgressPct(10 + Math.round((doneCnt / Math.max(1, savedDataImgs.length)) * 28));
+                }
+              })
             );
-            if (ocrRes?.text) {
-              ocrSuccessCount += 1;
-              freshSourceChunks.push(`=== Ảnh bản gốc (${item.label || `Trang ${i + 1}`}) ===\n${ocrRes.text}`);
-            }
-          } catch {
-            // tiếp tục với các trang còn lại
           }
-        }
-        if (savedDataImgs.length > 0 && ocrSuccessCount === 0 && !newPdfFile && newImages.length === 0 && !extraNote.trim()) {
-          throw new Error('AI Vision tạm thời không đọc được OCR từ ảnh gốc. Hãy thử lại sau vài giây.');
+          const combinedSavedOcr = ocrByIdx.filter(Boolean).join('\n\n').trim();
+          if (combinedSavedOcr.length >= 30) {
+            saveCachedOcr(lesson.id, fp, combinedSavedOcr);
+            freshSourceChunks.push(combinedSavedOcr);
+          } else if (savedDataImgs.length > 0 && !newPdfFile && newImages.length === 0 && !extraNote.trim()) {
+            throw new Error('AI Vision tạm thời không đọc được OCR từ ảnh gốc. Hãy thử lại sau vài giây.');
+          }
         }
       }
 
@@ -295,9 +327,10 @@ export default function LessonUpgradeModal({
             .trim();
 
           try {
-            const rendered = await renderPdfPageToJpeg(pdfDoc, p, 1450, 0.8);
+            const rendered = await renderPdfPageToJpeg(pdfDoc, p, 1350, 0.76);
+            const archivedThumb = await renderPdfPageToJpeg(pdfDoc, p, 850, 0.58);
             newlyArchivedPhotos.push({
-              url: rendered.dataUrl,
+              url: archivedThumb.dataUrl,
               label: `Cập nhật · Trang ${p}`,
             });
 
@@ -393,9 +426,20 @@ export default function LessonUpgradeModal({
       setProgressPct(60);
       setStatusMsg(
         updateMode === 'rewrite'
-          ? 'Bước 1/3: Giáo viên AI 70B đang dựng lại 100% bài học từ tài liệu gốc (chống cắt xén & 100% tiếng Đức)...'
-          : 'Bước 1/3: Giáo viên AI 70B đang soạn các mục kiến thức mới để nối vào cuối bài...'
+          ? 'Bước 1/3: Giáo viên AI đang dựng lại 100% bài học từ tài liệu gốc (chống cắt xén & 100% tiếng Đức)...'
+          : 'Bước 1/3: Giáo viên AI đang soạn các mục kiến thức mới để nối vào cuối bài...'
       );
+
+      const relatedLessonsDigest = buildSmartRelatedLessonsContext({
+        targetTitle: lesson.title_de || '',
+        targetText: finalRawText,
+        targetSubjectId: lesson.subject_id || '',
+        targetLessonId: lesson.id,
+        manualLinkedLessonIds,
+        lessons: allLessons,
+        sections: allSections,
+        maxChars: 2800,
+      });
 
       const aiResult = await callApiWithRetry(
         'import_onenote',
@@ -406,6 +450,7 @@ export default function LessonUpgradeModal({
           targetSubjectId: lesson.subject_id || null,
           targetSubjectName: subject?.title_de || '',
           teachingOnly: true,
+          relatedLessonsDigest,
         },
         { onWait: (m) => setStatusMsg(m) }
       );
@@ -666,6 +711,28 @@ export default function LessonUpgradeModal({
                       Giữ nguyên tiêu đề bài học hiện tại (bỏ tích nếu muốn AI đặt lại tiêu đề gọn đẹp hơn).
                     </span>
                   </label>
+                )}
+
+                {allLessons.length > 1 && (
+                  <div className="pt-1 border-t border-slate-200/70 dark:border-slate-700/70 flex flex-col sm:flex-row sm:items-center gap-1.5 text-[11px]">
+                    <span className="font-bold text-slate-600 dark:text-slate-300 shrink-0">
+                      Gắn bài liên kết (Teil 1 / số liệu gốc):
+                    </span>
+                    <select
+                      value={manualLinkedLessonIds[0] || ''}
+                      onChange={(e) => setManualLinkedLessonIds(e.target.value ? [e.target.value] : [])}
+                      className="flex-1 px-2.5 py-1.5 text-[11px] font-semibold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
+                    >
+                      <option value="">✨ Tự động tìm bài liên quan cùng môn</option>
+                      {allLessons
+                        .filter((l) => l.id !== lesson.id && l.subject_id === lesson.subject_id)
+                        .map((l) => (
+                          <option key={l.id} value={l.id}>
+                            🔗 {l.title_de}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
                 )}
 
                 <div className="pt-1 border-t border-slate-200/80 dark:border-slate-700 space-y-1.5">

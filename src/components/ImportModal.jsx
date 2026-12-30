@@ -29,9 +29,12 @@ import {
   DollarSign,
 } from 'lucide-react';
 import { callGeminiApi } from '../lib/api';
+import {
+  saveImportedOcrCache,
+  buildSmartRelatedLessonsContext,
+} from '../lib/lessonLinker';
 
 const AI_COST_STORAGE_KEY = 'lernplan2028_ai_cost_v1';
-const OCR_CACHE_KEY = 'lernplan2028_ocr_cache_v1';
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -63,30 +66,6 @@ function addTotalAiCost(deltaUsd) {
     // ignore
   }
   return next;
-}
-
-function saveImportedOcrCache(lessonId, photos = [], text = '') {
-  if (!lessonId || !Array.isArray(photos) || photos.length === 0 || !text || text.length < 30) return;
-  try {
-    const extractB64 = (url) => {
-      const m = String(url || '').match(/^data:[^;]+;base64,(.+)$/);
-      return m ? m[1] : '';
-    };
-    const first = extractB64(photos[0]?.url);
-    const last = extractB64(photos[photos.length - 1]?.url);
-    if (!first) return;
-    const fp = `${photos.length}:${first.length}:${last.length}:${first.slice(0, 48)}:${last.slice(-48)}`;
-    const store = JSON.parse(localStorage.getItem(OCR_CACHE_KEY) || '{}') || {};
-    store[lessonId] = { fp, text: text.slice(0, 32000), at: Date.now() };
-    const entries = Object.entries(store);
-    if (entries.length > 55) {
-      entries.sort((a, b) => (a[1]?.at || 0) - (b[1]?.at || 0));
-      for (const [oldKey] of entries.slice(0, entries.length - 55)) delete store[oldKey];
-    }
-    localStorage.setItem(OCR_CACHE_KEY, JSON.stringify(store));
-  } catch {
-    // ignore
-  }
 }
 
 function normalizeFileKey(name = '') {
@@ -309,6 +288,7 @@ async function renderPdfPageToJpeg(pdfDoc, pageNum, maxWidth = 1400, quality = 0
 export default function ImportModal({
   subjects = [],
   existingLessons = [],
+  sections = [],
   defaultSubjectId = '',
   onCreateSubject,
   onOpenExistingLesson = null,
@@ -353,8 +333,8 @@ export default function ImportModal({
     await sleep(ms);
   };
 
-  // Chỉ mục gọn các bài đã có cùng môn để AI tự liên kết kiến thức (Teil 1 <-> Teil 2)
-  const buildRelatedLessonsDigest = (subjectIdHint = '', subjectNameHint = '') => {
+  // Bộ não liên kết xuyên bài: tự trích bảng số liệu & Situation từ tối đa 2 bài liên quan nhất (hoặc bài đã chọn tay!)
+  const buildRelatedLessonsDigest = (subjectIdHint = '', subjectNameHint = '', targetTitle = '', targetText = '') => {
     let targetSubId = subjectIdHint || selectedSubjectId || '';
     if (!targetSubId && subjectNameHint) {
       const lo = String(subjectNameHint).toLowerCase();
@@ -363,19 +343,27 @@ export default function ImportModal({
       );
       if (matched) targetSubId = matched.id;
     }
-    const scoped = targetSubId
-      ? (existingLessons || []).filter((l) => l.subject_id === targetSubId)
-      : (existingLessons || []).slice(0, 15);
-    if (!scoped.length) return '';
-    return scoped
-      .slice(0, 25)
-      .map((l) => `- ${l.title_de}${l.title_vn ? ` (${l.title_vn})` : ''}`)
-      .join('\n')
-      .slice(0, 2400);
+    const filesMap = {};
+    (existingLessons || []).forEach((l) => {
+      filesMap[l.id] = l.sourceFiles || [];
+    });
+    return buildSmartRelatedLessonsContext({
+      targetTitle,
+      targetText,
+      targetSubjectId: targetSubId,
+      manualLinkedLessonIds,
+      lessons: existingLessons || [],
+      sections: sections || [],
+      lessonSourceFilesMap: filesMap,
+      maxChars: 2800,
+    });
   };
 
   // PDF state
   const [pdfFileName, setPdfFileName] = useState('');
+  const [droppedPdfNames, setDroppedPdfNames] = useState([]);
+  const [skipOcrCleanTextPdf, setSkipOcrCleanTextPdf] = useState(false);
+  const [manualLinkedLessonIds, setManualLinkedLessonIds] = useState([]);
   const [pdfPages, setPdfPages] = useState([]);
   const [pdfSummary, setPdfSummary] = useState('');
   const [pdfGroups, setPdfGroups] = useState([]);
@@ -571,15 +559,21 @@ export default function ImportModal({
 
   const selectedSubjectObj = subjects.find((s) => s.id === selectedSubjectId) || null;
 
-  const activeCandidateName = mode === 'pdf' ? pdfFileName : manualSourceTag;
+  const candidateKeys = (() => {
+    if (mode === 'pdf') {
+      const names = droppedPdfNames.length > 0 ? droppedPdfNames : pdfFileName ? [pdfFileName] : [];
+      return names.map(normalizeFileKey).filter((k) => k.length >= 3);
+    }
+    const k = normalizeFileKey(manualSourceTag);
+    return k.length >= 3 ? [k] : [];
+  })();
   const duplicateMatches = (() => {
-    const key = normalizeFileKey(activeCandidateName);
-    if (!key || key.length < 3) return [];
+    if (!candidateKeys.length) return [];
     return (existingLessons || []).filter((les) => {
       const files = Array.isArray(les.sourceFiles) ? les.sourceFiles : [];
       return files.some((f) => {
         const fk = normalizeFileKey(f);
-        return fk && (fk === key || fk.includes(key) || key.includes(fk));
+        return fk && candidateKeys.some((key) => fk === key || fk.includes(key) || key.includes(fk));
       });
     });
   })();
@@ -645,6 +639,7 @@ export default function ImportModal({
     highResPdfCacheRef.current = {};
     setPreviewModal(null);
     setPdfFileName(combinedDisplayName);
+    setDroppedPdfNames(pdfFiles.map((f) => f.name));
     setPdfStage('scanning');
     setScanProgress({ done: 0, total: 0 });
     setStatusMsg(
@@ -685,7 +680,7 @@ export default function ImportModal({
         }
       }
 
-      const ocrTargets = extractedPages.filter((p) => p.needsOcr);
+      const ocrTargets = extractedPages.filter((p) => (skipOcrCleanTextPdf && p.charCount >= 600 ? false : p.needsOcr));
       setScanProgress({ done: 0, total: ocrTargets.length });
 
       const runSinglePageOcr = async (pg, width = 1350, quality = 0.76) => {
@@ -1018,8 +1013,19 @@ export default function ImportModal({
     for (let idx = 0; idx < aiResult.lessons.length; idx++) {
       const les = aiResult.lessons[idx];
       if (!Array.isArray(les.sections) || les.sections.length === 0) continue;
+
+      // Cổng thẩm định cục bộ 0$: chỉ gọi lượt AI hậu kiểm nếu phát hiện bài nghi ngờ cụt/rác/lỗi luật/tiếng Anh!
+      const totalDeCharsPre = les.sections.reduce((acc, s) => acc + String(s.content_de || '').length, 0);
+      const allTextPre = les.sections.map((s) => `${s.heading_de || ''}\n${s.content_de || ''}\n${s.content_vn || ''}`).join('\n');
+      const localSuspicious =
+        les.sections.length <= 2 ||
+        (sourceText.length > 900 && totalDeCharsPre < Math.min(2600, sourceText.length * 0.45)) ||
+        /(<\/?u>|<br|```|chi phí quảng cáo|hài kịch|5\.?000\s*€\s*Jahreshonorar|Steuerfreibetrag.*250\s*€|Wirtschaftszone|Festlandsockel)/i.test(allTextPre);
+
+      if (!localSuspicious) continue;
+
       if (onStepLabel) {
-        onStepLabel(`Pha 2.5 — Thẩm định luật, số liệu & trích dẫn [Trang X] cho "${les.title_de || 'bài học'}"...`);
+        onStepLabel(`Pha 2.5 — Thẩm định sâu luật, số liệu & trích dẫn [Trang X] cho "${les.title_de || 'bài học'}"...`);
       }
       try {
         await paceDelay(1000);
@@ -1249,8 +1255,9 @@ export default function ImportModal({
         const fallbackImages = [];
         if (pdfDocsRef.current && pdfDocsRef.current.length > 0) {
           const pagesToArchive = groupPages.slice(0, 10);
-          const archiveWidth = pagesToArchive.length > 5 ? 1050 : 1200;
-          const archiveQuality = pagesToArchive.length > 5 ? 0.66 : 0.72;
+          // Nén ảnh lưu trữ về 850px (0.58) giúp giảm ~65% dung lượng DB Supabase 500MB, ảnh OCR ở Pha 1 vẫn giữ 1350px sắc nét!
+          const archiveWidth = 850;
+          const archiveQuality = 0.58;
           for (const pg of pagesToArchive) {
             try {
               const refImg = await renderVirtualPdfPageToJpeg(pg.pageNum, archiveWidth, archiveQuality);
@@ -1286,7 +1293,7 @@ export default function ImportModal({
           ),
         ].join('\n\n');
 
-        const relatedLessonsDigest = buildRelatedLessonsDigest(selectedSubjectId, group.subject_hint).slice(0, 1200);
+        const relatedLessonsDigest = buildRelatedLessonsDigest(selectedSubjectId, group.subject_hint, group.title_de, combinedText);
 
         if (i > 0) await paceDelay(1500);
 
@@ -1402,32 +1409,39 @@ export default function ImportModal({
       let payloadImages = [];
 
       if (mode === 'images' && images.length > 0) {
-        const ocrTexts = [];
-        for (let i = 0; i < images.length; i++) {
-          setStatusMsg(`Pha 1/3 — Đọc OCR nguyên văn ảnh ${i + 1}/${images.length}...`);
-          try {
-            const ocrRes = await callApiWithRetry(
-              'ocr_pdf_page',
-              {
-                pageNum: i + 1,
-                image: { base64: images[i].base64, mimeType: images[i].mimeType },
-                existingText: '',
-              },
-              { onWait: (m) => setStatusMsg(m), onUsage: recordUsage }
-            );
-            if (ocrRes?.text) {
-              ocrTexts.push(`=== Seite ${i + 1} (Ảnh ${i + 1}) ===\n${ocrRes.text}`);
-            } else {
-              payloadImages.push({ base64: images[i].base64, mimeType: images[i].mimeType });
-            }
-          } catch {
-            payloadImages.push({ base64: images[i].base64, mimeType: images[i].mimeType });
-          }
+        const ocrByIdx = new Array(images.length).fill('');
+        for (let start = 0; start < images.length; start += 3) {
+          const slice = images.slice(start, start + 3);
+          setStatusMsg(`Pha 1/3 — Đọc OCR song song ảnh ${start + 1}–${Math.min(images.length, start + 3)}/${images.length}...`);
+          await Promise.all(
+            slice.map(async (imgObj, offset) => {
+              const i = start + offset;
+              try {
+                const ocrRes = await callApiWithRetry(
+                  'ocr_pdf_page',
+                  {
+                    pageNum: i + 1,
+                    image: { base64: imgObj.base64, mimeType: imgObj.mimeType },
+                    existingText: '',
+                  },
+                  { onWait: (m) => setStatusMsg(m), onUsage: recordUsage }
+                );
+                if (ocrRes?.text) {
+                  ocrByIdx[i] = `=== Seite ${i + 1} (Ảnh ${i + 1}) ===\n${ocrRes.text}`;
+                } else {
+                  payloadImages.push({ base64: imgObj.base64, mimeType: imgObj.mimeType });
+                }
+              } catch {
+                payloadImages.push({ base64: imgObj.base64, mimeType: imgObj.mimeType });
+              }
+            })
+          );
         }
+        const ocrTexts = ocrByIdx.filter(Boolean);
         if (ocrTexts.length > 0) finalRawText = [finalRawText, ...ocrTexts].filter(Boolean).join('\n\n');
       }
 
-      const relatedLessonsDigest = buildRelatedLessonsDigest(selectedSubjectId, selectedSubjectObj?.title_de || '').slice(0, 1200);
+      const relatedLessonsDigest = buildRelatedLessonsDigest(selectedSubjectId, selectedSubjectObj?.title_de || '', manualSourceTag, finalRawText);
 
       setStatusMsg('Pha 2/3 — Tổng hợp toàn bài kèm [Trang X], liên kết bài cùng môn & giải từng bước...');
       const aiResult = await callApiWithRetry(
@@ -1566,9 +1580,50 @@ export default function ImportModal({
 
             {selectedSubjectObj && (
               <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold">
-                Đã khóa cố định vào môn <strong>{selectedSubjectObj.title_de}</strong> — AI tự đọc chỉ mục các bài cũ trong môn này để liên kết kiến thức.
+                Đã khóa cố định vào môn <strong>{selectedSubjectObj.title_de}</strong> — AI tự đọc dữ liệu thật từ các bài liên quan trong môn này.
               </p>
             )}
+
+            {/* Chọn tay Bài liên kết (Teil 1 / nguồn số liệu) + Tùy chọn tiết kiệm OCR cho PDF thuần chữ */}
+            <div className="pt-1.5 border-t border-slate-200/70 dark:border-slate-700/70 space-y-2">
+              {existingLessons.length > 0 && (
+                <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 text-[11px]">
+                  <span className="font-bold text-slate-600 dark:text-slate-300 shrink-0">
+                    Liên kết bài trước (tùy chọn):
+                  </span>
+                  <select
+                    value={manualLinkedLessonIds[0] || ''}
+                    disabled={loading || pdfStage === 'importing'}
+                    onChange={(e) => setManualLinkedLessonIds(e.target.value ? [e.target.value] : [])}
+                    className="flex-1 px-2.5 py-1.5 text-[11px] font-semibold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100"
+                  >
+                    <option value="">✨ Tự động dò bài liên quan cùng môn (Teil 1 ↔ Teil 2, cùng công ty/§)</option>
+                    {existingLessons
+                      .filter((l) => !selectedSubjectId || l.subject_id === selectedSubjectId)
+                      .slice(0, 60)
+                      .map((l) => (
+                        <option key={l.id} value={l.id}>
+                          🔗 {l.title_de}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
+
+              {mode === 'pdf' && pdfStage === 'upload' && (
+                <label className="flex items-start gap-2 cursor-pointer text-[11px] text-slate-600 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={skipOcrCleanTextPdf}
+                    onChange={(e) => setSkipOcrCleanTextPdf(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 text-emerald-600"
+                  />
+                  <span>
+                    <strong>PDF thuần chữ in sẵn (0$ OCR):</strong> Bỏ qua Vision OCR cho trang đã có ≥ 600 ký tự chữ điện tử (tắt nếu phiếu có chữ viết tay / bảng ảnh).
+                  </span>
+                </label>
+              )}
+            </div>
 
             {showNewSubjectForm && (
               <div className="pt-2 border-t border-slate-200 dark:border-slate-700 grid grid-cols-1 sm:grid-cols-12 gap-2">

@@ -16,7 +16,7 @@ import {
   EyeOff,
   X,
 } from 'lucide-react';
-import { isCardDue } from '../lib/seedData';
+import { isCardDue, formatNextReviewLabel, shuffleArrayFisherYates } from '../lib/seedData';
 import { speakGerman } from '../lib/tts';
 import { callGeminiApi } from '../lib/api';
 import RichContent from './RichContent';
@@ -93,6 +93,42 @@ export default function FlashcardDeck({
     setFlipped(false);
   }, [safeIdx, filterMode]);
 
+  // 3 mức chuẩn khớp 100% SQL: 'new' (Quên - ôn ngay sau 2-3 thẻ) | 'learning' (Tạm nhớ - hẹn 1 ngày) | 'mastered' (Đã thuộc - 3+ ngày)
+  const handleRate = async (status) => {
+    if (!activeCard || !onSetMastery) return;
+    const ratedId = activeCard.id;
+    const wasDueFilter = filterMode === 'due' && dueCount > 0;
+    const willLeaveDueList = wasDueFilter && (status === 'learning' || status === 'mastered');
+
+    // Nếu bấm "1. Quên" -> tự đẩy thẻ này lặp lại sau 2-3 thẻ trong chính phiên ôn hiện tại!
+    if (status === 'new' && filteredCards.length > 1) {
+      const curIds = filteredCards.map((c) => c.id);
+      const pos = curIds.indexOf(ratedId);
+      if (pos !== -1) {
+        curIds.splice(pos, 1);
+        const reinsertPos = Math.min(curIds.length, pos + 2);
+        curIds.splice(reinsertPos, 0, ratedId);
+        setShuffledOrder(curIds);
+      }
+      await onSetMastery(ratedId, 'new');
+      setFlipped(false);
+      // Vì thẻ vừa bị rút khỏi vị trí pos và chèn ra sau -> giữ nguyên safeIdx để hiện NGAY thẻ kế tiếp (không nhảy cóc!)
+      setCurrentIdx(Math.min(safeIdx, Math.max(0, filteredCards.length - 1)));
+      return;
+    }
+
+    await onSetMastery(ratedId, status);
+    setFlipped(false);
+
+    if (willLeaveDueList) {
+      // Thẻ vừa rời khỏi danh sách due -> phần tử tại safeIdx nay chính là thẻ tiếp theo! KHÔNG cộng +1 để khỏi nhảy cóc!
+      const nextLen = Math.max(1, filteredCards.length - 1);
+      setCurrentIdx((i) => Math.min(i, nextLen - 1));
+    } else if (filteredCards.length > 1) {
+      setCurrentIdx((i) => (i + 1) % filteredCards.length);
+    }
+  };
+
   // Phím tắt Space (lật thẻ), mũi tên trái/phải (đổi thẻ), 1/2/3 (đánh giá SRS)
   useEffect(() => {
     if (viewMode !== 'deck' || !activeCard || showAddForm) return undefined;
@@ -109,32 +145,19 @@ export default function FlashcardDeck({
         e.preventDefault();
         setCurrentIdx((i) => (i - 1 + Math.max(1, filteredCards.length)) % Math.max(1, filteredCards.length));
       } else if (e.key === '1') {
-        handleRate('learning');
+        handleRate('new');
       } else if (e.key === '2') {
-        handleRate('review');
+        handleRate('learning');
       } else if (e.key === '3') {
         handleRate('mastered');
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [viewMode, activeCard, filteredCards.length, showAddForm]);
-
-  const handleRate = async (status) => {
-    if (!activeCard || !onSetMastery) return;
-    await onSetMastery(activeCard.id, status);
-    setFlipped(false);
-    if (filteredCards.length > 1) {
-      setCurrentIdx((i) => (i + 1) % filteredCards.length);
-    }
-  };
+  }, [viewMode, activeCard, filteredCards, safeIdx, filterMode, dueCount, showAddForm]);
 
   const handleShuffle = () => {
-    const ids = filteredCards.map((c) => c.id);
-    for (let i = ids.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [ids[i], ids[j]] = [ids[j], ids[i]];
-    }
+    const ids = shuffleArrayFisherYates(filteredCards.map((c) => c.id));
     setShuffledOrder(ids);
     setCurrentIdx(0);
     setFlipped(false);
@@ -418,7 +441,7 @@ export default function FlashcardDeck({
                   )}
                 </div>
                 <div className="text-[10px] font-bold text-slate-400">
-                  Trạng thái: {status === 'mastered' ? 'Đã thuộc' : status === 'review' ? 'Tạm nhớ' : 'Chưa thuộc'}
+                  Trạng thái: {status === 'mastered' ? 'Đã thuộc' : status === 'learning' ? 'Tạm nhớ' : 'Chưa thuộc'} · {formatNextReviewLabel(prog)}
                 </div>
               </div>
             );
@@ -435,15 +458,15 @@ export default function FlashcardDeck({
               className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
                 progressMap[activeCard.id]?.status === 'mastered'
                   ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
-                  : progressMap[activeCard.id]?.status === 'review'
+                  : progressMap[activeCard.id]?.status === 'learning'
                   ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
                   : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
               }`}
             >
               {progressMap[activeCard.id]?.status === 'mastered'
-                ? 'Đã thuộc'
-                : progressMap[activeCard.id]?.status === 'review'
-                ? 'Tạm nhớ'
+                ? `Đã thuộc · ${formatNextReviewLabel(progressMap[activeCard.id])}`
+                : progressMap[activeCard.id]?.status === 'learning'
+                ? `Tạm nhớ · ${formatNextReviewLabel(progressMap[activeCard.id])}`
                 : 'Chưa thuộc'}
             </span>
           </div>
@@ -607,15 +630,15 @@ export default function FlashcardDeck({
             <div className="grid grid-cols-3 gap-2 w-full sm:w-auto">
               <button
                 type="button"
-                onClick={() => handleRate('learning')}
+                onClick={() => handleRate('new')}
                 className="px-4 py-2.5 rounded-xl bg-rose-600/90 hover:bg-rose-600 text-white text-center transition"
               >
                 <div className="text-xs font-extrabold">1. Quên</div>
-                <div className="text-[10px] text-rose-100">Ôn ngay</div>
+                <div className="text-[10px] text-rose-100">Lặp lại sau 2 thẻ</div>
               </button>
               <button
                 type="button"
-                onClick={() => handleRate('review')}
+                onClick={() => handleRate('learning')}
                 className="px-4 py-2.5 rounded-xl bg-amber-600/90 hover:bg-amber-600 text-white text-center transition"
               >
                 <div className="text-xs font-extrabold">2. Tạm nhớ</div>
