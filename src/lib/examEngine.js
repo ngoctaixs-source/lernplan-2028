@@ -326,7 +326,7 @@ export function gradeStructuredQuestion(q, userAnswer) {
       userDisplay: formatUserAnswerSummary(q, userAnswer),
       correctDisplay: formatOfficialAnswerSummary(q),
       detailVn: ok
-        ? 'Chính xác 100% theo đáp án gốc IHK!'
+        ? 'Chính xác.'
         : `Bạn chọn đáp án ${Number(userAnswer) + 1}, đáp án đúng IHK là ${Number(q.correct_index ?? 0) + 1}.`,
     };
   }
@@ -448,7 +448,7 @@ export function gradeStructuredQuestion(q, userAnswer) {
       userDisplay: formatUserAnswerSummary(q, userAnswer),
       correctDisplay: formatOfficialAnswerSummary(q),
       detailVn: ok
-        ? `Kết quả chính xác 100%! (${formatOfficialAnswerSummary(q)})`
+        ? `Chính xác (${formatOfficialAnswerSummary(q)}).`
         : `Kết quả của bạn là "${String(userAnswer).trim()}", đáp án chuẩn IHK là ${formatOfficialAnswerSummary(q)}.`,
     };
   }

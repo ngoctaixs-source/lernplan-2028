@@ -1,11 +1,11 @@
 {
   "name": "LernPlan 2028 — Veranstaltungskaufmann",
   "short_name": "LernPlan 2028",
-  "description": "Vì 1 tương lai không trật tốt nghiệp — Ứng dụng ôn thi IHK Abschlussprüfung 2028",
+  "description": "LernPlan 2028 — Nền tảng ôn tập song ngữ Đức–Việt ngành Veranstaltungskaufmann IHK",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0f172a",
-  "theme_color": "#0f172a",
+  "background_color": "#09090B",
+  "theme_color": "#09090B",
   "icons": [
     {
       "src": "/icon.svg",

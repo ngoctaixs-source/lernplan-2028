@@ -672,7 +672,7 @@ export default function LessonUpgradeModal({
                       Chỉ nối thêm phần mới vào cuối bài
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                      Giữ nguyên 100% các mục đã học, chỉ bổ sung thêm các trang/bài tập mới thầy cô vừa dạy thêm vào cuối bài.
+                      Giữ nguyên các mục đã học và chỉ nối thêm nội dung mới vào cuối bài.
                     </p>
                   </button>
                 </div>
@@ -741,7 +741,7 @@ export default function LessonUpgradeModal({
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                     {[
-                      { id: 'merge', label: 'Giữ cũ + Thêm mới', desc: 'Bảo toàn 100% tiến độ SRS' },
+                      { id: 'merge', label: 'Giữ cũ + Thêm mới', desc: 'Giữ nguyên tiến độ SRS' },
                       { id: 'replace', label: 'Tạo mới toàn bộ', desc: 'Dùng khi bài cũ bị thiếu' },
                       { id: 'keep_only', label: 'Giữ nguyên không đổi', desc: 'Nhanh nhất (~10 giây)' },
                     ].map((opt) => (

@@ -1,4 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { playTap, playSuccess } from '../lib/sound';
+import { SpotlightCard, SheetDialog, SPRING_SNAPPY, EASE_OUT_EXPO } from './StudioMotion';
 import {
   FileCheck2,
   Timer,
@@ -552,7 +555,7 @@ export default function MockExamCenter({
         const fileCacheKey = `${file.name}::${file.size}`;
         setScanProgress({ fileIdx: fIdx + 1, fileTotal: files.length, pct: Math.round(((fIdx + 0.05) / files.length) * 100) });
         setScanStatus(`[File ${fIdx + 1}/${files.length}] Đang mở "${file.name}"...`);
-        pushLog(`📄 Đang xử lý: ${file.name}`);
+        pushLog(`Đang xử lý: ${file.name}`);
 
         try {
           const doc = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
@@ -561,7 +564,7 @@ export default function MockExamCenter({
           let pages = loadExamOcrCache(fileCacheKey);
 
           if (pages && pages.length > 0) {
-            pushLog(`⚡ Dùng lại bản OCR đã lưu cho "${file.name}" (${pages.length} trang — 0 giây, $0)!`, 'success');
+            pushLog(`Dùng lại bản OCR đã lưu (${pages.length} trang).`, 'success');
             for (const pg of pages) {
               if (!pg.isBlank && pg.pageNum > 1 && !pg.isSolutionPage && (pg.isVisualHint || pg.hasImage)) {
                 try {
@@ -592,7 +595,7 @@ export default function MockExamCenter({
 
             const ocrTargets = pages.filter((p) => p.needsOcr);
             if (ocrTargets.length > 0) {
-              pushLog(`🔍 Phát hiện ${ocrTargets.length} trang scan/ảnh — đang OCR song song 3 trang/lượt...`);
+              pushLog(`Đang đọc OCR ${ocrTargets.length} trang ảnh (3 trang/lượt)...`);
               for (let s = 0; s < ocrTargets.length; s += 3) {
                 if (scanAbortRef.current) break;
                 const batch = ocrTargets.slice(s, s + 3);
@@ -627,7 +630,7 @@ export default function MockExamCenter({
 
           const nonBlankPages = pages.filter((p) => !p.isBlank);
           if (nonBlankPages.length === 0) {
-            pushLog(`⚠️ "${file.name}" không đọc được nội dung nào.`, 'error');
+            pushLog(`Không đọc được nội dung từ "${file.name}".`, 'error');
             continue;
           }
 
@@ -671,8 +674,8 @@ export default function MockExamCenter({
           }
 
           pushLog(
-            `✓ Phân loại: [${examCategory}] ${examTitleDe} · ${durationMin} phút · ${metaRes?.total_tasks || '?'} câu${
-              solCount > 0 ? ` · Khớp sẵn ${solCount} đáp án gốc IHK!` : ' · AI tự giải đáp án chuẩn'
+            `Phân loại: ${examCategory} · ${examTitleDe} · ${durationMin}p · ${metaRes?.total_tasks || '?'} câu${
+              solCount > 0 ? ` · Đã khớp ${solCount} đáp án` : ''
             }`,
             'success'
           );
@@ -765,7 +768,7 @@ export default function MockExamCenter({
             } catch (pageErr) {
               const halves = splitSinglePageIntoHalves(pg.text);
               if (halves.length === 2) {
-                pushLog(`⚡ Trang ${pg.pageNum} nhiều câu, đang tự chia đôi xử lý nhanh...`);
+                pushLog(`Trang ${pg.pageNum} nhiều câu hỏi — đang chia đôi để xử lý...`);
                 const combined = [];
                 for (const halfTxt of halves) {
                   const wrapped = `=== Seite ${pg.pageNum} ===\n${halfTxt}`;
@@ -822,13 +825,13 @@ export default function MockExamCenter({
             for (const item of pairResults) {
               if (item.err) {
                 failedPages.push(`Trang ${item.pNum} (${item.err})`);
-                pushLog(`⚠️ Trang ${item.pNum} gặp lỗi tạm: ${item.err} (vẫn tiếp tục các trang còn lại)`, 'error');
+                pushLog(`Trang ${item.pNum} lỗi tạm: ${item.err}`, 'error');
               } else if (item.qs.length > 0) {
                 item.qs.forEach((qObj) => {
                   const orderNum = Number(qObj.task_number) || totalSavedCount + rowsToInsertNow.length + 1;
                   rowsToInsertNow.push(buildExamQuestionDbRow(createdExam.id, qObj, orderNum, pageImageMap));
                 });
-                pushLog(`✓ Trang ${item.pNum}: đã trích ${item.qs.length} câu`);
+                pushLog(`Trang ${item.pNum}: trích xuất ${item.qs.length} câu`);
               }
             }
 
@@ -847,16 +850,16 @@ export default function MockExamCenter({
               alreadyFormattedRows: true,
             });
             pushLog(
-              `🎉 Hoàn tất "${examTitleDe}": đã lưu ${totalSavedCount} câu hỏi chuẩn 100%${
-                failedPages.length > 0 ? ` (sót ${failedPages.length} trang: ${failedPages.join(', ')})` : '!'
-              }`,
+              `Hoàn tất "${examTitleDe}": đã lưu ${totalSavedCount} câu${
+                failedPages.length > 0 ? ` (sót ${failedPages.length} trang)` : ''
+              }.`,
               'success'
             );
           } else {
-            pushLog(`⚠️ Không trích được câu hỏi nào từ "${file.name}".`, 'error');
+            pushLog(`Không trích xuất được câu hỏi từ "${file.name}".`, 'error');
           }
         } catch (fileErr) {
-          pushLog(`❌ Lỗi khi xử lý "${file.name}": ${fileErr?.message || 'Lỗi không xác định'}`, 'error');
+          pushLog(`Lỗi xử lý "${file.name}": ${fileErr?.message || 'Không xác định'}`, 'error');
         }
       }
 
@@ -1079,7 +1082,7 @@ export default function MockExamCenter({
         duration_minutes: Number(drillMinutes) || 35,
         meta: {
           category: 'Zwischenprüfung',
-          rules_vn: 'Chế độ luyện chuyên đề tổng hợp. Mỗi câu đều có nút "Xem xét đáp án đúng" khi bạn muốn kiểm tra ngay.',
+          rules_vn: 'Chế độ luyện theo chuyên đề. Có thể kiểm tra đáp án ngay ở từng câu.',
         },
       },
       picked,
@@ -1090,6 +1093,7 @@ export default function MockExamCenter({
 
   // ==================== ON-DEMAND PER-QUESTION ANSWER CHECK / REVEAL ====================
   const toggleRevealQuestion = (qId) => {
+    playTap();
     setRevealedIds((prev) => ({ ...prev, [qId]: !prev[qId] }));
   };
 
@@ -1446,14 +1450,14 @@ export default function MockExamCenter({
           <div className="rounded-2xl border border-indigo-200 dark:border-indigo-800 bg-slate-50 dark:bg-slate-800/50 p-3 space-y-2">
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="font-extrabold text-indigo-700 dark:text-indigo-300">
-                📎 Hình ảnh / Chứng từ gốc từ trang {ihkMeta.source_page_num || '?'} đề thi
+                Chứng từ gốc · Trang {ihkMeta.source_page_num || '?'}
               </span>
               <button
                 type="button"
                 onClick={() => setZoomImageUrl(ihkMeta.source_image_data_url)}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold"
               >
-                <ZoomIn className="w-3.5 h-3.5" /> Phóng to soi rõ
+                <ZoomIn className="w-3.5 h-3.5" /> Phóng to
               </button>
             </div>
             <img
@@ -1758,7 +1762,7 @@ export default function MockExamCenter({
           <div className="space-y-2.5">
             <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70">
               <label className="text-xs font-extrabold text-amber-900 dark:text-amber-200 shrink-0">
-                Nhập kết quả tính toán (dùng dấu phẩy hoặc chấm đều hiểu):
+                Kết quả tính toán:
               </label>
               <div className="flex items-center gap-2 flex-1 max-w-xs">
                 <input
@@ -1893,7 +1897,7 @@ export default function MockExamCenter({
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-xs font-bold"
                   >
                     {checkingSingleId === q.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                    AI chấm thử câu này
+                    Chấm thử bằng AI
                   </button>
                 )}
               </div>
@@ -1921,19 +1925,19 @@ export default function MockExamCenter({
             <button
               type="button"
               onClick={() => toggleRevealQuestion(q.id)}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold border transition ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border transition active:scale-95 ${
                 isRevealed
-                  ? 'bg-slate-800 dark:bg-slate-700 text-white border-slate-700'
-                  : 'bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+                  ? 'btn-studio-primary border-transparent'
+                  : 'bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
               }`}
             >
               {isRevealed ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              {isRevealed ? 'Ẩn đáp án câu này' : 'Xem xét câu trả lời đúng'}
+              {isRevealed ? 'Ẩn đáp án' : 'Xem đáp án'}
             </button>
 
             {isQuestionAnswered(q, userAns) && !isRevealed && (
               <span className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400">
-                ✓ Đã ghi nhận câu trả lời ({formatUserAnswerSummary(q, userAns)})
+                Đã chọn: {formatUserAnswerSummary(q, userAns)}
               </span>
             )}
           </div>
@@ -1955,12 +1959,12 @@ export default function MockExamCenter({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-black text-slate-900 dark:text-white">
                 {finalRes?.isCorrect
-                  ? '✓ Chính xác 100% chuẩn IHK!'
+                  ? 'Chính xác'
                   : finalRes?.isPartial
-                  ? '◐ Đúng một phần (Teilbewertung)'
+                  ? 'Đúng một phần · Teilbewertung'
                   : isQuestionAnswered(q, userAns)
-                  ? '✗ Chưa khớp đáp án gốc IHK'
-                  : '👁️ Đáp án gốc chuẩn IHK'}
+                  ? 'Chưa đúng'
+                  : 'Đáp án tham chiếu'}
               </span>
               {finalRes && typeof finalRes.earnedPoints === 'number' && (
                 <span className="px-2.5 py-0.5 rounded-full text-xs font-black bg-white/90 dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
@@ -1982,7 +1986,7 @@ export default function MockExamCenter({
             {(q.model_answer_de || q.model_answer_vn) && (
               <div className="space-y-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
                 <p className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
-                  Lời giải chi tiết & Bấm máy Casio fx-580VN X
+                  Lời giải & Hướng dẫn tính
                 </p>
                 {q.model_answer_de && (
                   <div className="text-xs sm:text-sm text-slate-900 dark:text-slate-100">
@@ -2049,9 +2053,9 @@ export default function MockExamCenter({
                   {activeExam.title_de}
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {examMode === 'strict' ? '⏱️ Chế độ Thi thật' : '🎯 Chế độ Luyện tập'} · Đã làm{' '}
+                  {examMode === 'strict' ? 'Thi thử' : 'Luyện tập'} · Đã làm{' '}
                   <strong>{answeredCount}/{activeQuestions.length}</strong> câu
-                  {flaggedCount > 0 ? ` · 🚩 ${flaggedCount} câu xem lại` : ''}
+                  {flaggedCount > 0 ? ` · ${flaggedCount} câu đánh dấu` : ''}
                 </p>
               </div>
             </div>
@@ -2111,7 +2115,7 @@ export default function MockExamCenter({
                   onClick={() => setShowRulesModal(true)}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 font-bold"
                 >
-                  <ScrollText className="w-3.5 h-3.5" /> Điều luật thi
+                  <ScrollText className="w-3.5 h-3.5" /> Quy định thi
                 </button>
               )}
               {(meta.company_profile_de || meta.company_profile_vn) && (
@@ -2132,7 +2136,7 @@ export default function MockExamCenter({
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
                 }`}
               >
-                <Grid className="w-3.5 h-3.5" /> Bảng câu (1–{activeQuestions.length})
+                <Grid className="w-3.5 h-3.5" /> Danh sách câu ({activeQuestions.length})
               </button>
             </div>
 
@@ -2205,20 +2209,20 @@ export default function MockExamCenter({
 
         {/* Full IHK Score Report & Topic Performance Breakdown (after Submit) */}
         {submitted && (
-          <div className="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-6 space-y-5 shadow-xl">
+          <div className="bg-slate-900 dark:bg-slate-900 text-white rounded-2xl border border-slate-800 studio-card p-6 space-y-5 shadow-xl">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="space-y-1">
                 <span className="text-xs font-bold uppercase tracking-wider text-indigo-300">
-                  Kết quả chính thức chuẩn thang điểm IHK
+                  Kết quả bài làm
                 </span>
                 <h2 className="text-3xl sm:text-4xl font-black">
                   {totalScore.earned} / {totalScore.max} điểm · {totalScore.percent}%
                 </h2>
                 <p className="text-sm font-bold text-amber-300">
-                  Thang điểm IHK: Note {ihkGrade.note} ({ihkGrade.label})
+                  Đánh giá IHK: Note {ihkGrade.note} ({ihkGrade.label})
                 </p>
                 <p className="text-xs text-slate-300">
-                  Tất cả câu sai & câu chưa đạt trọn điểm đã tự động lưu vào mục <strong>Câu sai & Thống kê</strong> để ôn lại!
+                  Các câu sai đã được lưu vào mục <strong>Lỗi sai</strong> để ôn tập lại.
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -2234,7 +2238,7 @@ export default function MockExamCenter({
                   onClick={() => setActiveExam(null)}
                   className="px-4 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-extrabold"
                 >
-                  Về kho đề thi
+                  Quay lại danh sách
                 </button>
               </div>
             </div>
@@ -2242,7 +2246,7 @@ export default function MockExamCenter({
             {totalScore.topicBreakdown.length > 0 && (
               <div className="pt-4 border-t border-white/15 space-y-2.5">
                 <p className="text-xs font-extrabold text-indigo-200 uppercase tracking-wider">
-                  Phân tích điểm mạnh / điểm yếu theo từng chuyên đề IHK (yếu nhất xếp trên cùng)
+                  Kết quả theo chuyên đề
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {totalScore.topicBreakdown.map((tb) => (
@@ -2270,7 +2274,17 @@ export default function MockExamCenter({
         {/* Questions Rendering: Focused Single-Question Mode OR Full-List Mode */}
         {examViewLayout === 'single' && !submitted && activeQuestions[currentIdx] ? (
           <div className="space-y-4">
-            {renderQuestionCard(activeQuestions[currentIdx], currentIdx)}
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={activeQuestions[currentIdx].id}
+                initial={{ opacity: 0, x: 12 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -12 }}
+                transition={{ duration: 0.16, ease: EASE_OUT_EXPO }}
+              >
+                {renderQuestionCard(activeQuestions[currentIdx], currentIdx)}
+              </motion.div>
+            </AnimatePresence>
             <div className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5">
               <button
                 type="button"
@@ -2317,56 +2331,42 @@ export default function MockExamCenter({
         )}
 
         {/* Modal: Official Exam Rules (Bearbeitungshinweise) */}
-        {showRulesModal && (
-          <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setShowRulesModal(false)}>
-            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 max-w-2xl w-full max-h-[85vh] overflow-y-auto p-6 space-y-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
-              <div className="flex items-center justify-between">
-                <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-                  <ScrollText className="w-5 h-5 text-amber-500" /> Điều luật làm bài gốc (Bearbeitungshinweise)
-                </h3>
-                <button type="button" onClick={() => setShowRulesModal(false)} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800">
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-              {meta.rules_vn && (
-                <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs sm:text-sm text-amber-950 dark:text-amber-100">
-                  <RichContent text={meta.rules_vn} mixedGerman dictMode={dictMode} onWordClick={onWordClick} />
-                </div>
-              )}
-              {meta.rules_de && (
-                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm">
-                  <RichContent text={meta.rules_de} isGerman dictMode={dictMode} onWordClick={onWordClick} />
-                </div>
-              )}
+        <SheetDialog
+          open={showRulesModal}
+          onClose={() => setShowRulesModal(false)}
+          title="Quy định làm bài (Bearbeitungshinweise)"
+          icon={<ScrollText className="w-4 h-4 text-amber-500" />}
+        >
+          {meta.rules_vn && (
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm">
+              <RichContent text={meta.rules_vn} mixedGerman dictMode={dictMode} onWordClick={onWordClick} />
             </div>
-          </div>
-        )}
+          )}
+          {meta.rules_de && (
+            <div className="p-4 rounded-xl bg-slate-50/60 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-800 text-xs sm:text-sm">
+              <RichContent text={meta.rules_de} isGerman dictMode={dictMode} onWordClick={onWordClick} />
+            </div>
+          )}
+        </SheetDialog>
 
         {/* Modal: Shared Company Profile (Unternehmensprofil) */}
-        {showCompanyModal && (
-          <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setShowCompanyModal(false)}>
-            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 max-w-2xl w-full max-h-[85vh] overflow-y-auto p-6 space-y-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
-              <div className="flex items-center justify-between">
-                <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Building2 className="w-5 h-5 text-sky-500" /> Hồ sơ công ty chung của đề thi (Unternehmensprofil)
-                </h3>
-                <button type="button" onClick={() => setShowCompanyModal(false)} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800">
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-              {meta.company_profile_de && (
-                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm">
-                  <RichContent text={meta.company_profile_de} isGerman dictMode={dictMode} onWordClick={onWordClick} />
-                </div>
-              )}
-              {meta.company_profile_vn && (
-                <div className="p-4 rounded-2xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-xs sm:text-sm">
-                  <RichContent text={meta.company_profile_vn} mixedGerman dictMode={dictMode} onWordClick={onWordClick} />
-                </div>
-              )}
+        <SheetDialog
+          open={showCompanyModal}
+          onClose={() => setShowCompanyModal(false)}
+          title="Hồ sơ công ty (Unternehmensprofil)"
+          icon={<Building2 className="w-4 h-4 text-sky-500" />}
+        >
+          {meta.company_profile_de && (
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm">
+              <RichContent text={meta.company_profile_de} isGerman dictMode={dictMode} onWordClick={onWordClick} />
             </div>
-          </div>
-        )}
+          )}
+          {meta.company_profile_vn && (
+            <div className="p-4 rounded-xl bg-slate-50/60 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-800 text-xs sm:text-sm">
+              <RichContent text={meta.company_profile_vn} mixedGerman dictMode={dictMode} onWordClick={onWordClick} />
+            </div>
+          )}
+        </SheetDialog>
 
         {/* Zoom Image Lightbox */}
         {zoomImageUrl && (
@@ -2384,75 +2384,83 @@ export default function MockExamCenter({
   // ==================== VIEW B: EXAM LAB DASHBOARD & LIBRARY ====================
   return (
     <div className="space-y-6">
-      {/* Hero Banner */}
-      <div className="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-5 shadow-lg border border-indigo-500/20">
-        <div className="space-y-2 max-w-2xl">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-400/30 text-indigo-200 text-xs font-bold">
-            <FileCheck2 className="w-3.5 h-3.5" /> Phòng Lab Luyện Thi IHK Pro (v4.0)
+      {/* Editorial Studio Header */}
+      <SpotlightCard className="rounded-2xl p-6 sm:p-7">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5">
+          <div className="space-y-1.5 max-w-2xl">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+              <FileCheck2 className="w-3.5 h-3.5" /> Altklausuren · IHK
+            </div>
+            <h1 className="font-serif text-2xl sm:text-3xl font-medium text-slate-900 dark:text-white tracking-tight">
+              Phòng thi thử
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+              Luyện đề các năm cũ theo đúng thời gian và cấu trúc đề gốc. Hỗ trợ chấm điểm tự động theo từng chuyên đề.
+            </p>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-black tracking-tight">
-            Kho Altklausuren & Zwischenprüfungen chuẩn 100% file gốc
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-            Kéo thả 1 hoặc nhiều file PDF đề thi các năm cũ → Tự động phân loại kỳ thi, đọc đồng hồ đếm ngược & điều luật gốc, khớp bảng đáp án IHK, hỗ trợ đủ 7 dạng câu hỏi tương tác (Chọn 1, Chọn nhiều, Sắp xếp, Nối cặp, Tính toán, Định khoản Soll/Haben, Tự luận) và nút <strong>Xem xét đáp án đúng</strong> ở từng câu khi bạn muốn!
-          </p>
-        </div>
 
-        <div className="flex flex-wrap gap-2 shrink-0">
-          {isAdmin && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  playTap();
+                  setShowAutoScanner((v) => !v);
+                  setShowCreateForm(false);
+                  setShowDrillBuilder(false);
+                }}
+                className="px-4 py-2.5 btn-studio-primary text-xs font-semibold rounded-xl flex items-center gap-1.5"
+              >
+                <Upload className="w-3.5 h-3.5" /> Nạp đề PDF
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
-                setShowAutoScanner((v) => !v);
-                setShowCreateForm(false);
-                setShowDrillBuilder(false);
-              }}
-              className="px-4 py-2.5 bg-gradient-to-r from-indigo-500 to-violet-500 hover:from-indigo-400 hover:to-violet-400 text-white text-xs font-extrabold rounded-xl flex items-center gap-1.5 shadow-md"
-            >
-              <Sparkles className="w-4 h-4" /> Nạp tự động PDF Đề thi
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              setShowDrillBuilder((v) => !v);
-              setShowAutoScanner(false);
-              setShowCreateForm(false);
-            }}
-            className="px-4 py-2.5 bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-extrabold rounded-xl flex items-center gap-1.5 shadow-sm"
-          >
-            <SlidersHorizontal className="w-4 h-4" /> Luyện theo chuyên đề
-          </button>
-          {mockExamAttempts.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowHistory((v) => !v)}
-              className="px-3.5 py-2.5 bg-white/10 hover:bg-white/20 text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
-            >
-              <History className="w-4 h-4" /> Lịch sử ({mockExamAttempts.length})
-            </button>
-          )}
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={() => {
-                setShowCreateForm((v) => !v);
+                playTap();
+                setShowDrillBuilder((v) => !v);
                 setShowAutoScanner(false);
+                setShowCreateForm(false);
               }}
-              className="px-3.5 py-2.5 bg-white/10 hover:bg-white/20 text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
+              className="px-3.5 py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-semibold rounded-xl flex items-center gap-1.5 transition active:scale-95"
             >
-              <Plus className="w-4 h-4" /> Tạo thủ công
+              <SlidersHorizontal className="w-3.5 h-3.5" /> Luyện chuyên đề
             </button>
-          )}
+            {mockExamAttempts.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  playTap();
+                  setShowHistory((v) => !v);
+                }}
+                className="px-3.5 py-2.5 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 text-xs font-semibold rounded-xl flex items-center gap-1.5 transition"
+              >
+                <History className="w-3.5 h-3.5" /> Lịch sử ({mockExamAttempts.length})
+              </button>
+            )}
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  playTap();
+                  setShowCreateForm((v) => !v);
+                  setShowAutoScanner(false);
+                }}
+                className="px-3 py-2.5 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 text-xs font-semibold rounded-xl flex items-center gap-1.5 transition"
+              >
+                <Plus className="w-3.5 h-3.5" /> Tạo đề
+              </button>
+            )}
+          </div>
         </div>
-      </div>
+      </SpotlightCard>
 
       {/* Resume Unfinished Exam Draft Banner */}
       {savedDraftInfo && (
         <div className="bg-amber-50 dark:bg-amber-950/40 border-2 border-amber-400 dark:border-amber-700 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="text-xs space-y-0.5">
             <p className="font-extrabold text-amber-950 dark:text-amber-100">
-              ⏱️ Đang có bài thi làm dở: {savedDraftInfo.exam.title_de}
+              Bài thi chưa hoàn thành: {savedDraftInfo.exam.title_de}
             </p>
             <p className="text-amber-800 dark:text-amber-300">
               Còn lại {formatClock(savedDraftInfo.secondsLeft)} · Đã làm {Object.keys(savedDraftInfo.answers || {}).length}/{savedDraftInfo.questions.length} câu
@@ -2487,10 +2495,10 @@ export default function MockExamCenter({
             <div>
               <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
                 <Sparkles className="w-5 h-5 text-indigo-500" />
-                Nạp tự động PDF Đề thi IHK (Kéo thả 1 hoặc hàng loạt 15 đề cũ)
+                Nạp đề thi PDF
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Tự đọc bìa đề → nhận diện <strong>Zwischenprüfung / AP1 / AP2</strong>, năm thi, <strong>thời gian đếm ngược chuẩn</strong> (VD: 120 phút), điều luật phòng thi, hồ sơ công ty, tự khớp 100% bảng <strong>Lösungen</strong> cuối file và chụp kèm hình <strong>Kontoauszug / Symbole</strong>!
+                Tự động nhận diện kỳ thi, thời gian làm bài, quy định, hồ sơ công ty và khớp bảng đáp án cuối file.
               </p>
             </div>
             {!autoScanning && (
@@ -2535,16 +2543,16 @@ export default function MockExamCenter({
             <p className="text-sm font-extrabold text-slate-900 dark:text-white">
               {autoScanning
                 ? `Đang xử lý file ${scanProgress.fileIdx}/${scanProgress.fileTotal} (${scanProgress.pct}%)`
-                : 'Kéo thả 1 hoặc NHIỀU file PDF đề thi vào đây (VD: ZP-Frühjahr 2011.pdf, ZW_Herbst_08.pdf...)'}
+                : 'Kéo thả một hoặc nhiều file PDF đề thi vào đây'}
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {autoScanning ? scanStatus : 'Hỗ trợ cả PDF chữ điện tử lẫn PDF scan cũ · Tự bỏ trang trống & câu khảo sát thừa cuối đề'}
+              {autoScanning ? scanStatus : 'Hỗ trợ cả PDF điện tử lẫn bản scan · Tự động lọc bỏ trang trống'}
             </p>
             {autoScanning && (
               <div className="max-w-md mx-auto pt-2 space-y-2">
                 <div className="h-2.5 bg-white dark:bg-slate-800 rounded-full overflow-hidden border border-indigo-200 dark:border-indigo-800">
                   <div
-                    className="h-full bg-gradient-to-r from-indigo-600 to-emerald-500 transition-all duration-300"
+                    className="h-full bg-indigo-600 dark:bg-indigo-400 transition-all duration-300"
                     style={{ width: `${Math.max(5, scanProgress.pct)}%` }}
                   />
                 </div>
@@ -2570,7 +2578,7 @@ export default function MockExamCenter({
               <span className="text-slate-600 dark:text-slate-300">
                 {separateSolFileText
                   ? '✓ Đã nạp sẵn file đáp án rời (sẽ tự ghép vào đề sắp thả lên)'
-                  : 'File PDF đã có trang Lösungen ở cuối thì cứ thả thẳng! Nếu đề có file đáp án tách riêng, bấm nút bên phải trước:'}
+                  : 'Nếu file đáp án nằm tách riêng, đính kèm trước khi tải đề:'}
               </span>
               <div className="flex items-center gap-2">
                 <input
@@ -2588,7 +2596,7 @@ export default function MockExamCenter({
                   onClick={() => separateSolInputRef.current?.click()}
                   className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-bold hover:border-indigo-400"
                 >
-                  + Đính kèm PDF đáp án rời (nếu có)
+                  Đính kèm PDF đáp án
                 </button>
                 {separateSolFileText && (
                   <button type="button" onClick={() => setSeparateSolFileText('')} className="text-rose-500 font-bold">
@@ -2624,7 +2632,7 @@ export default function MockExamCenter({
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
               <SlidersHorizontal className="w-4 h-4 text-emerald-600" />
-              Tạo đề luyện chuyên đề tổng hợp (rút từ toàn bộ đề cũ hoặc bài học)
+              Luyện theo chuyên đề
             </h2>
             <button type="button" onClick={() => setShowDrillBuilder(false)} className="text-xs text-slate-400 hover:text-slate-600">
               Đóng
@@ -2816,7 +2824,7 @@ export default function MockExamCenter({
           onSubmit={handleCreateExamSubmit}
           className="bg-white dark:bg-slate-900 rounded-3xl border border-indigo-200 dark:border-indigo-800 p-5 space-y-3 shadow-sm"
         >
-          <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">Tạo vỏ bộ đề thi thủ công</h3>
+          <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">Tạo bộ đề mới</h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <input
               required
@@ -2921,7 +2929,7 @@ export default function MockExamCenter({
               onClick={() => setShowAutoScanner(true)}
               className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold rounded-xl inline-flex items-center gap-1.5"
             >
-              <Upload className="w-4 h-4" /> Thả file PDF đề thi cũ vào ngay
+              <Upload className="w-4 h-4" /> Nạp đề thi PDF
             </button>
           )}
         </div>
@@ -2933,7 +2941,7 @@ export default function MockExamCenter({
             return (
               <div
                 key={ex.id}
-                className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-5 flex flex-col justify-between gap-4 shadow-sm hover:border-indigo-300 dark:hover:border-indigo-700 transition"
+                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 studio-card p-5 flex flex-col justify-between gap-4 hover:border-slate-300 dark:hover:border-slate-700 transition"
               >
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -2946,7 +2954,7 @@ export default function MockExamCenter({
                       </span>
                       {ex.meta.has_official_solutions && (
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                          ✓ Đáp án gốc IHK
+                          Có đáp án
                         </span>
                       )}
                     </div>
@@ -3078,17 +3086,17 @@ export default function MockExamCenter({
                       type="button"
                       disabled={qs.length === 0}
                       onClick={() => startExamSession(ex, qs, 'practice')}
-                      className="px-3.5 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 hover:bg-emerald-100 disabled:opacity-40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-xs font-extrabold"
+                      className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 text-slate-800 dark:text-slate-100 text-xs font-semibold transition active:scale-95"
                     >
-                      🎯 Luyện từng câu
+                      Luyện tập
                     </button>
                     <button
                       type="button"
                       disabled={qs.length === 0}
                       onClick={() => startExamSession(ex, qs, 'strict')}
-                      className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm"
+                      className="px-4 py-2 rounded-xl btn-studio-primary disabled:opacity-40 text-xs font-semibold inline-flex items-center gap-1.5"
                     >
-                      <Play className="w-3.5 h-3.5" /> Thi thật ({ex.duration_minutes}p)
+                      <Play className="w-3.5 h-3.5" /> Thi thử · {ex.duration_minutes}p
                     </button>
                   </div>
                 </div>

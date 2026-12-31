@@ -1,4 +1,14 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { playTap, playSuccess, setSoundEnabled as applySoundEnabled } from './lib/sound';
+import {
+  StudioBackground,
+  SpotlightCard,
+  NumberTicker,
+  PageView,
+  SPRING_SNAPPY,
+  SPRING_SMOOTH,
+} from './components/StudioMotion';
 import {
   Home,
   BookOpen,
@@ -373,6 +383,13 @@ export default function App() {
       return 1.0;
     }
   });
+  const [soundEnabled, setSoundEnabled] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem(LOCAL_PREFS_KEY) || '{}').soundEnabled ?? true;
+    } catch {
+      return true;
+    }
+  });
   const [midtermDate, setMidtermDate] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem(LOCAL_PREFS_KEY) || '{}').midtermDate || DEFAULT_MIDTERM_DATE;
@@ -397,15 +414,16 @@ export default function App() {
     root.classList.remove('font-scale-sm', 'font-scale-md', 'font-scale-lg');
     root.classList.add(`font-scale-${fontScale}`);
 
+    applySoundEnabled(soundEnabled);
     try {
       localStorage.setItem(
         LOCAL_PREFS_KEY,
-        JSON.stringify({ darkMode, fontScale, dictMode, showVn, ttsRate, midtermDate })
+        JSON.stringify({ darkMode, fontScale, dictMode, showVn, ttsRate, soundEnabled, midtermDate })
       );
     } catch {
       // ignore storage quota
     }
-  }, [darkMode, fontScale, dictMode, showVn, ttsRate, midtermDate]);
+  }, [darkMode, fontScale, dictMode, showVn, ttsRate, soundEnabled, midtermDate]);
 
   // Auth
   const [user, setUser] = useState(null);
@@ -2158,7 +2176,7 @@ ${cleanReply}`;
 
     if (!options.silent) {
       await loadCurriculum();
-      showToast(`Đã nạp ${aiResult.lessons.length} bài học kèm Từ vựng, Flashcard & Bài Test bao quát!`);
+      showToast(`Đã nạp ${aiResult.lessons.length} bài học mới.`);
       if (firstCreatedLessonId) {
         openLesson(firstCreatedLessonId);
       }
@@ -3181,7 +3199,7 @@ ${item.text}`
         aiChatsMap,
       };
       triggerDownloadJson(backup, `lernplan-2028-v3-FULL-PHOTOS-${new Date().toISOString().slice(0, 10)}.json`);
-      showToast(`Đã sao lưu trọn bộ ${lessonsWithPhotos.length} bài kèm toàn bộ ảnh gốc!`);
+      showToast(`Đã sao lưu ${lessonsWithPhotos.length} bài kèm ảnh gốc.`);
     } catch (err) {
       showToast(err?.message || 'Lỗi khi gom ảnh gốc để sao lưu.', 'error');
     } finally {
@@ -3290,91 +3308,76 @@ ${item.text}`
     }
   };
 
-  // Menu Navigation Items
+  // Menu Navigation Items (crisp, minimal, professional)
   const navItems = [
-    { id: 'home', label: 'Trang chủ', icon: Home },
-    { id: 'subjects', label: 'Môn học & Bài học', icon: BookOpen, badge: lessons.length || null },
-    { id: 'vocab', label: 'Từ vựng IHK', icon: BookMarked, badge: vocabularies.length || null },
-    { id: 'flashcards', label: 'Ôn Flashcard', icon: Layers, badge: dueCardsCount > 0 ? dueCardsCount : null, badgeColor: 'bg-indigo-600 text-white' },
-    { id: 'formulas', label: 'Sổ tay Công thức & §', icon: Scale },
+    { id: 'home', label: 'Tổng quan', icon: Home },
+    { id: 'subjects', label: 'Môn học', icon: BookOpen, badge: lessons.length || null },
+    { id: 'vocab', label: 'Từ vựng', icon: BookMarked, badge: vocabularies.length || null },
+    {
+      id: 'flashcards',
+      label: 'Flashcard',
+      icon: Layers,
+      badge: dueCardsCount > 0 ? dueCardsCount : null,
+      accentBadge: true,
+    },
+    { id: 'formulas', label: 'Công thức & §', icon: Scale },
     { id: 'exams', label: 'Phòng thi thử', icon: FileCheck2, badge: mockExams.length || null },
     {
       id: 'mistakes',
-      label: 'Câu sai & Thống kê',
+      label: 'Lỗi sai',
       icon: AlertTriangle,
       badge: unresolvedMistakesCount > 0 ? unresolvedMistakesCount : null,
-      badgeColor: 'bg-rose-600 text-white',
+      dangerBadge: true,
     },
-    { id: 'settings', label: 'Cài đặt & Sao lưu', icon: Settings },
+    { id: 'settings', label: 'Cài đặt', icon: Settings },
   ];
 
-  // Home Feature Icon Launcher Grid
-  const homeLauncherTiles = [
+  // Clean Monochrome Workspace Bento Tiles (Zero rainbow AI gradients!)
+  const workspaceBentoTiles = [
     {
       id: 'subjects',
-      title: 'Kho Môn Học',
-      desc: `${subjects.length} môn · ${lessons.length} bài song ngữ`,
+      title: 'Kho môn học',
+      meta: `${subjects.length} môn · ${lessons.length} bài`,
       icon: BookOpen,
-      gradient: 'from-indigo-500 to-blue-600',
       onClick: () => navigate('subjects'),
     },
     {
-      id: 'vocab',
-      title: 'Từ Vựng IHK',
-      desc: `${vocabularies.length} từ điển giống & ví dụ`,
-      icon: BookMarked,
-      gradient: 'from-emerald-500 to-teal-600',
-      onClick: () => navigate('vocab'),
-    },
-    {
       id: 'flashcards',
-      title: 'Flashcard 3D',
-      desc: dueCardsCount > 0 ? `${dueCardsCount} thẻ cần ôn hôm nay` : 'Đã thuộc hết hôm nay',
+      title: 'Flashcard',
+      meta: dueCardsCount > 0 ? `${dueCardsCount} thẻ đến hạn` : `${flashcards.length} thẻ đã sẵn sàng`,
       icon: Layers,
-      gradient: 'from-violet-500 to-purple-600',
-      badge: dueCardsCount > 0 ? `${dueCardsCount}` : null,
+      badge: dueCardsCount > 0 ? dueCardsCount : null,
       onClick: () => navigate('flashcards'),
     },
     {
       id: 'exams',
-      title: 'Phòng Thi Thử',
-      desc: `${mockExams.length} bộ Altklausuren đếm giờ`,
+      title: 'Phòng thi thử',
+      meta: `${mockExams.length} bộ đề Altklausuren`,
       icon: FileCheck2,
-      gradient: 'from-amber-500 to-orange-600',
       onClick: () => navigate('exams'),
     },
     {
-      id: 'mistakes',
-      title: 'Câu Sai & Môn Yếu',
-      desc: unresolvedMistakesCount > 0 ? `${unresolvedMistakesCount} lỗi cần khắc phục` : 'Xem thống kê điểm mạnh yếu',
-      icon: AlertTriangle,
-      gradient: 'from-rose-500 to-pink-600',
-      badge: unresolvedMistakesCount > 0 ? `${unresolvedMistakesCount}` : null,
-      onClick: () => navigate('mistakes'),
-    },
-    {
-      id: 'import',
-      title: 'Thêm Kiến Thức',
-      desc: 'Quét chữ viết tay bảng / OneNote',
-      icon: Plus,
-      gradient: 'from-sky-500 to-indigo-600',
-      onClick: triggerAddKnowledge,
+      id: 'vocab',
+      title: 'Từ điển & Từ vựng',
+      meta: `${vocabularies.length} thuật ngữ chuyên ngành`,
+      icon: BookMarked,
+      onClick: () => navigate('vocab'),
     },
     {
       id: 'formulas',
-      title: 'Công Thức & Luật §',
-      desc: 'Sổ tay nước rút Casio, § BGB/KSVG',
+      title: 'Công thức & Điều luật §',
+      meta: 'Tra nhanh BGB, KSVG, Casio, T-Konto',
       icon: Scale,
-      gradient: 'from-slate-700 to-indigo-800',
       onClick: () => navigate('formulas'),
     },
     {
-      id: 'settings',
-      title: 'Cài Đặt & Sao Lưu',
-      desc: 'Dark Mode, Cỡ chữ, Dịch nhanh',
-      icon: Settings,
-      gradient: 'from-cyan-600 to-slate-700',
-      onClick: () => navigate('settings'),
+      id: 'mistakes',
+      title: 'Lỗi sai & Thống kê',
+      meta: unresolvedMistakesCount > 0 ? `${unresolvedMistakesCount} câu cần xem lại` : 'Theo dõi điểm mạnh, yếu',
+      icon: AlertTriangle,
+      badge: unresolvedMistakesCount > 0 ? unresolvedMistakesCount : null,
+      danger: unresolvedMistakesCount > 0,
+      onClick: () => navigate('mistakes'),
     },
   ];
 
@@ -3383,23 +3386,50 @@ ${item.text}`
     return flashcards.filter((c) => c.subject_id === globalCardSubjectFilter);
   }, [flashcards, globalCardSubjectFilter]);
 
+  const completionPct = lessons.length
+    ? Math.round((lessonProgressSummary.completed / Math.max(1, lessons.length)) * 100)
+    : 0;
+
   return (
-    <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-      {/* Toast */}
-      {toast && (
-        <div className="fixed bottom-20 right-5 z-50 max-w-sm">
-          <div
-            className={`px-4 py-3 rounded-2xl shadow-xl border text-xs font-semibold flex items-center gap-2.5 ${
-              toast.type === 'error'
-                ? 'bg-rose-600 text-white border-rose-700'
-                : 'bg-slate-900 dark:bg-indigo-600 text-white border-slate-800 dark:border-indigo-500'
-            }`}
+    <div className="relative min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      {/* Architectural Dual-Theme Studio Background */}
+      <StudioBackground />
+
+      {/* Sonner-Style Tactile Spring Toast */}
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            key={toast.message}
+            initial={{ opacity: 0, y: 18, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 12, scale: 0.96 }}
+            transition={SPRING_SMOOTH}
+            drag="x"
+            dragConstraints={{ left: 0, right: 0 }}
+            dragElastic={0.4}
+            onDragEnd={(_, info) => {
+              if (Math.abs(info.offset.x) > 70) setToast(null);
+            }}
+            onClick={() => setToast(null)}
+            className="fixed bottom-24 lg:bottom-6 right-4 sm:right-6 z-50 max-w-sm cursor-pointer"
           >
-            {toast.type === 'error' ? <AlertCircle className="w-4 h-4 shrink-0" /> : <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />}
-            <span>{toast.message}</span>
-          </div>
-        </div>
-      )}
+            <div
+              className={`px-4 py-3 rounded-2xl shadow-2xl border text-xs font-semibold flex items-center gap-2.5 backdrop-blur-xl ${
+                toast.type === 'error'
+                  ? 'bg-rose-600/95 text-white border-rose-500'
+                  : 'bg-slate-900/95 dark:bg-slate-100/95 text-white dark:text-slate-900 border-slate-800 dark:border-slate-200'
+              }`}
+            >
+              {toast.type === 'error' ? (
+                <AlertCircle className="w-4 h-4 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 dark:text-emerald-600 shrink-0" />
+              )}
+              <span>{toast.message}</span>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Hidden JSON Restore Input */}
       <input
@@ -3413,57 +3443,82 @@ ${item.text}`
         }}
       />
 
-      {/* ==================== DESKTOP LEFT MENU SIDEBAR ==================== */}
-      <aside className="hidden lg:flex flex-col w-64 shrink-0 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 sticky top-0 h-screen">
-        {/* Brand */}
-        <div className="p-5 border-b border-slate-100 dark:border-slate-800">
-          <button onClick={() => navigate('home')} className="flex items-center gap-3 text-left w-full group">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-600 to-slate-900 text-white font-black text-sm flex items-center justify-center shadow-sm">
+      {/* ==================== DESKTOP STUDIO SIDEBAR ==================== */}
+      <aside className="hidden lg:flex flex-col w-60 shrink-0 bg-white/85 dark:bg-slate-950/85 backdrop-blur-xl border-r border-slate-200/80 dark:border-slate-800/80 sticky top-0 h-screen z-20">
+        {/* Minimal Brand Header */}
+        <div className="px-4 py-4 border-b border-slate-200/70 dark:border-slate-800/80">
+          <button
+            onClick={() => {
+              playTap();
+              navigate('home');
+            }}
+            className="flex items-center gap-2.5 text-left w-full group"
+          >
+            <div className="w-8 h-8 rounded-lg bg-slate-900 dark:bg-slate-100 text-slate-50 dark:text-slate-950 font-mono font-bold text-xs flex items-center justify-center tracking-tighter shrink-0">
               LP
             </div>
-            <div>
-              <div className="text-sm font-extrabold text-slate-900 dark:text-white group-hover:text-indigo-600 transition">
+            <div className="min-w-0">
+              <div className="text-sm font-bold text-slate-900 dark:text-white tracking-tight truncate">
                 LernPlan 2028
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">IHK Veranstaltungskaufmann</div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                Veranstaltungskaufmann
+              </div>
             </div>
           </button>
         </div>
 
-        {/* Primary Add CTA */}
-        <div className="p-4">
+        {/* Monochrome Primary Action */}
+        <div className="p-3.5">
           <button
-            onClick={() => triggerAddKnowledge('')}
-            className="w-full py-2.5 px-3.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm transition flex items-center justify-center gap-2"
+            onClick={() => {
+              playTap();
+              triggerAddKnowledge('');
+            }}
+            className="w-full py-2 px-3 btn-studio-primary text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5"
           >
-            <Plus className="w-4 h-4" />
-            Thêm kiến thức mới
+            <Plus className="w-3.5 h-3.5" />
+            Thêm tài liệu
           </button>
         </div>
 
-        {/* Nav Items */}
-        <nav className="flex-1 px-3 space-y-1 overflow-y-auto">
+        {/* Navigation with Framer Motion Shared Layout Pill */}
+        <nav className="flex-1 px-2.5 space-y-0.5 overflow-y-auto">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = view === item.id || (view === 'lesson' && item.id === 'subjects');
             return (
               <button
                 key={item.id}
-                onClick={() => navigate(item.id)}
-                className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-xs font-bold transition ${
+                onClick={() => {
+                  playTap();
+                  navigate(item.id);
+                }}
+                className={`relative w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-semibold transition-colors ${
                   active
-                    ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300'
-                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white'
+                    ? 'text-slate-900 dark:text-white'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-100/70 dark:hover:bg-slate-800/50'
                 }`}
               >
-                <span className="flex items-center gap-2.5">
-                  <Icon className="w-4 h-4" />
+                {active && (
+                  <motion.span
+                    layoutId="desktopNavPill"
+                    transition={SPRING_SNAPPY}
+                    className="absolute inset-0 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/70"
+                  />
+                )}
+                <span className="relative z-10 flex items-center gap-2.5">
+                  <Icon className={`w-4 h-4 ${active ? 'text-indigo-600 dark:text-indigo-400' : 'opacity-75'}`} />
                   {item.label}
                 </span>
                 {item.badge !== null && item.badge !== undefined && (
                   <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                      item.badgeColor || 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    className={`relative z-10 px-1.5 py-0.5 rounded-md font-mono text-[10px] font-semibold tabular-nums ${
+                      item.dangerBadge
+                        ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                        : item.accentBadge
+                        ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                        : 'text-slate-400 dark:text-slate-500'
                     }`}
                   >
                     {item.badge}
@@ -3474,204 +3529,228 @@ ${item.text}`
           })}
         </nav>
 
-        {/* Bottom Countdown & Account */}
-        <div className="p-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
-          <div className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-900/60 text-[11px] text-rose-800 dark:text-rose-200 space-y-1">
+        {/* Bottom Exam Milestone & Account */}
+        <div className="p-3.5 border-t border-slate-200/70 dark:border-slate-800/80 space-y-2.5">
+          <div className="px-3 py-2.5 rounded-xl bg-slate-100/70 dark:bg-slate-900/90 border border-slate-200/70 dark:border-slate-800 text-[11px] space-y-1">
             <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1.5 font-bold">
-                <Target className="w-3.5 h-3.5 text-rose-500" /> Thi giữa kỳ (10/02)
+              <span className="text-slate-500 dark:text-slate-400 font-medium">Zwischenprüfung</span>
+              <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                {daysToMidterm}d
               </span>
-              <span className="font-black text-rose-600 dark:text-rose-400">{daysToMidterm} ngày</span>
             </div>
-            <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">
-              <span>Tốt nghiệp IHK 2028</span>
-              <span className="font-bold">{daysToExam} ngày</span>
+            <div className="flex items-center justify-between text-[10px] text-slate-400 dark:text-slate-500">
+              <span>IHK 2028</span>
+              <span className="font-mono tabular-nums">{daysToExam}d</span>
             </div>
           </div>
 
           {user ? (
             <div className="flex items-center justify-between gap-2 px-1">
               <div className="min-w-0">
-                <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{user.email}</p>
+                <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-200 truncate">{user.email}</p>
                 {isAdmin && (
-                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
-                    <ShieldCheck className="w-3 h-3" /> Quyền Admin
+                  <span className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                    <ShieldCheck className="w-3 h-3" /> Quản trị
                   </span>
                 )}
               </div>
               <button
                 onClick={handleSignOut}
                 title="Đăng xuất"
-                className="p-2 text-slate-400 hover:text-rose-600 rounded-lg"
+                className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg transition"
               >
-                <LogOut className="w-4 h-4" />
+                <LogOut className="w-3.5 h-3.5" />
               </button>
             </div>
           ) : (
             <button
               onClick={() => openOverlay('auth', () => setShowAuthModal(true))}
-              className="w-full py-2 px-3 bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-2"
+              className="w-full py-2 px-3 bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold rounded-xl flex items-center justify-center gap-2 transition"
             >
-              <LogIn className="w-3.5 h-3.5" /> Đăng nhập Admin
+              <LogIn className="w-3.5 h-3.5" /> Đăng nhập
             </button>
           )}
         </div>
       </aside>
 
-      {/* ==================== MOBILE SLIDE-OUT MENU DRAWER ==================== */}
-      {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div
-            className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm cursor-pointer"
-            onClick={() => closeOverlay('menu', () => setMobileMenuOpen(false))}
-          />
-          <div
-            onTouchStart={(e) => {
-              if (e.touches.length === 1) {
-                drawerTouchRef.current = { active: true, startX: e.touches[0].clientX, startY: e.touches[0].clientY };
-              }
-            }}
-            onTouchEnd={(e) => {
-              if (!drawerTouchRef.current.active) return;
-              const t = e.changedTouches?.[0];
-              if (t) {
-                const dx = t.clientX - drawerTouchRef.current.startX;
-                const dy = Math.abs(t.clientY - drawerTouchRef.current.startY);
-                if (dx < -55 && Math.abs(dx) > dy * 1.4) {
+      {/* ==================== MOBILE SPRING SLIDE-OUT DRAWER ==================== */}
+      <AnimatePresence>
+        {mobileMenuOpen && (
+          <motion.div
+            key="mobile-drawer-overlay"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            className="fixed inset-0 z-50 lg:hidden flex"
+          >
+            <div
+              className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm cursor-pointer"
+              onClick={() => closeOverlay('menu', () => setMobileMenuOpen(false))}
+            />
+            <motion.div
+              initial={{ x: '-100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '-100%' }}
+              transition={SPRING_SMOOTH}
+              drag="x"
+              dragConstraints={{ left: -280, right: 0 }}
+              dragElastic={{ left: 0.1, right: 0.05 }}
+              onDragEnd={(_, info) => {
+                if (info.offset.x < -75 || info.velocity.x < -380) {
                   closeOverlay('menu', () => setMobileMenuOpen(false));
                 }
-              }
-              drawerTouchRef.current = { active: false, startX: 0, startY: 0 };
-            }}
-            className="relative w-72 max-w-[85vw] bg-white dark:bg-slate-900 h-full shadow-2xl flex flex-col z-10"
-          >
-            <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white font-black text-sm flex items-center justify-center">
-                  LP
+              }}
+              className="relative w-72 max-w-[84vw] bg-white dark:bg-slate-950 border-r border-slate-200 dark:border-slate-800 h-full shadow-2xl flex flex-col z-10"
+            >
+              <div className="p-4 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 font-mono font-bold text-xs flex items-center justify-center">
+                    LP
+                  </div>
+                  <span className="font-bold text-sm text-slate-900 dark:text-white">LernPlan 2028</span>
                 </div>
-                <span className="font-extrabold text-sm text-slate-900 dark:text-white">Menu LernPlan 2028</span>
-              </div>
-              <button onClick={() => closeOverlay('menu', () => setMobileMenuOpen(false))} className="p-2 text-slate-500">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-4">
-              <button
-                onClick={() => triggerAddKnowledge('')}
-                className="w-full py-2.5 bg-indigo-600 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-2"
-              >
-                <Plus className="w-4 h-4" /> Thêm kiến thức mới
-              </button>
-            </div>
-
-            <nav className="flex-1 px-3 space-y-1 overflow-y-auto">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const active = view === item.id || (view === 'lesson' && item.id === 'subjects');
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => navigate(item.id)}
-                    className={`w-full flex items-center justify-between px-3.5 py-3 rounded-xl text-xs font-bold ${
-                      active
-                        ? 'bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300'
-                        : 'text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Icon className="w-4 h-4" /> {item.label}
-                    </span>
-                    {item.badge ? (
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${item.badgeColor || 'bg-slate-100 dark:bg-slate-800'}`}>
-                        {item.badge}
-                      </span>
-                    ) : null}
-                  </button>
-                );
-              })}
-            </nav>
-
-            <div className="p-4 border-t border-slate-200 dark:border-slate-800">
-              {user ? (
                 <button
-                  onClick={handleSignOut}
-                  className="w-full py-2 text-xs font-bold text-rose-600 bg-rose-50 dark:bg-rose-950/50 rounded-xl"
+                  onClick={() => closeOverlay('menu', () => setMobileMenuOpen(false))}
+                  className="p-1.5 text-slate-500 hover:text-slate-900 dark:hover:text-white rounded-lg"
                 >
-                  Đăng xuất ({user.email})
+                  <X className="w-5 h-5" />
                 </button>
-              ) : (
+              </div>
+
+              <div className="p-3.5">
                 <button
                   onClick={() => {
-                    setMobileMenuOpen(false);
-                    setShowAuthModal(true);
+                    playTap();
+                    triggerAddKnowledge('');
                   }}
-                  className="w-full py-2.5 bg-slate-900 text-white text-xs font-bold rounded-xl"
+                  className="w-full py-2.5 btn-studio-primary text-xs font-semibold rounded-xl flex items-center justify-center gap-2"
                 >
-                  Đăng nhập
+                  <Plus className="w-4 h-4" /> Thêm tài liệu
                 </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+              </div>
+
+              <nav className="flex-1 px-2.5 space-y-0.5 overflow-y-auto">
+                {navItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = view === item.id || (view === 'lesson' && item.id === 'subjects');
+                  return (
+                    <button
+                      key={item.id}
+                      onClick={() => {
+                        playTap();
+                        navigate(item.id);
+                      }}
+                      className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition ${
+                        active
+                          ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Icon className={`w-4 h-4 ${active ? 'text-indigo-600 dark:text-indigo-400' : ''}`} />
+                        {item.label}
+                      </span>
+                      {item.badge ? (
+                        <span className="px-2 py-0.5 rounded-md font-mono text-[10px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                          {item.badge}
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </nav>
+
+              <div className="p-4 border-t border-slate-200/80 dark:border-slate-800">
+                {user ? (
+                  <button
+                    onClick={handleSignOut}
+                    className="w-full py-2 text-xs font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 rounded-xl"
+                  >
+                    Đăng xuất ({user.email})
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setShowAuthModal(true);
+                    }}
+                    className="w-full py-2.5 btn-studio-primary text-xs font-semibold rounded-xl"
+                  >
+                    Đăng nhập
+                  </button>
+                )}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* ==================== RIGHT WORKSPACE AREA ==================== */}
-      <div className="flex-1 flex flex-col min-w-0">
-        {/* TOP UTILITY BAR */}
-        <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200 dark:border-slate-800 h-16 px-4 sm:px-6 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
+      <div className="relative z-10 flex-1 flex flex-col min-w-0">
+        {/* FROSTED GLASS TOP BAR */}
+        <header className="sticky top-0 z-30 bg-slate-50/80 dark:bg-slate-950/80 backdrop-blur-xl border-b border-slate-200/70 dark:border-slate-800/80 h-14 px-4 sm:px-6 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <button
-              onClick={() => openOverlay('menu', () => setMobileMenuOpen(true))}
-              className="lg:hidden p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+              onClick={() => {
+                playTap();
+                openOverlay('menu', () => setMobileMenuOpen(true));
+              }}
+              className="lg:hidden p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 transition"
               aria-label="Mở menu"
             >
-              <Menu className="w-5 h-5" />
+              <Menu className="w-4 h-4" />
             </button>
 
             <button
-              onClick={() => openOverlay('search', () => setShowSearchModal(true))}
-              className="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 text-xs font-medium transition max-w-xs"
+              onClick={() => {
+                playTap();
+                openOverlay('search', () => setShowSearchModal(true));
+              }}
+              className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/90 dark:bg-slate-900/90 hover:bg-white dark:hover:bg-slate-900 border border-slate-200/90 dark:border-slate-800 text-slate-500 dark:text-slate-400 text-xs transition max-w-xs studio-card"
             >
               <Search className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate hidden sm:inline">Tìm nhanh § BGB, từ vựng...</span>
-              <span className="sm:hidden">Tìm...</span>
-              <kbd className="hidden md:inline px-1.5 py-0.5 text-[10px] bg-white dark:bg-slate-900 rounded border border-slate-200 dark:border-slate-700">
+              <span className="truncate hidden sm:inline">Tìm bài học, điều luật, từ vựng...</span>
+              <span className="sm:hidden">Tìm nhanh...</span>
+              <kbd className="hidden md:inline ml-2 px-1.5 py-0.5 font-mono text-[10px] bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 rounded">
                 ⌘K
               </kbd>
             </button>
           </div>
 
-          {/* Quick Toggles */}
-          <div className="flex items-center gap-1.5 sm:gap-2">
-            {/* Toggle hiển thị/ẩn bản dịch tiếng Việt bên dưới mỗi đoạn tiếng Đức */}
+          {/* Quick Utility Controls */}
+          <div className="flex items-center gap-1.5">
             <button
-              onClick={() => setShowVn((v) => !v)}
-              title="Hiện hoặc ẩn bản dịch tiếng Việt bên dưới mỗi đoạn tiếng Đức (chạm từ vẫn luôn bật)"
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold border transition ${
+              onClick={() => {
+                playTap();
+                setShowVn((v) => !v);
+              }}
+              title="Bật hoặc tắt hiển thị bản tiếng Việt"
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition active:scale-95 ${
                 showVn
-                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-500 border-slate-200 dark:border-slate-700'
+                  ? 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700'
+                  : 'bg-transparent text-slate-400 border-transparent hover:bg-slate-200/50 dark:hover:bg-slate-800/50'
               }`}
             >
               <Languages className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{showVn ? 'Dịch VN: BẬT' : 'Dịch VN: TẮT'}</span>
+              <span className="hidden sm:inline">{showVn ? 'Song ngữ' : 'Chỉ DE'}</span>
             </button>
 
-            {/* Dark Mode Quick Toggle */}
             <button
-              onClick={() => setDarkMode((d) => !d)}
-              title="Đổi chế độ Sáng / Tối"
-              className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-amber-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition"
+              onClick={() => {
+                playTap();
+                setDarkMode((d) => !d);
+              }}
+              title={darkMode ? 'Chuyển sang giao diện Sáng (Warm Paper)' : 'Chuyển sang giao diện Tối (Precision Dark)'}
+              className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 transition active:scale-95"
             >
-              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
             </button>
 
             {!user && (
               <button
                 onClick={() => openOverlay('auth', () => setShowAuthModal(true))}
-                className="lg:hidden px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-indigo-600 text-white text-xs font-bold"
+                className="lg:hidden px-3 py-1.5 rounded-xl btn-studio-primary text-xs font-semibold"
               >
                 Đăng nhập
               </button>
@@ -3680,132 +3759,219 @@ ${item.text}`
         </header>
 
         {/* MAIN CONTENT CONTAINER */}
-        <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 pb-24">
+        <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 pb-28 lg:pb-16">
           {!isSupabaseConfigured && (
-            <div className="mb-6 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 rounded-2xl p-4 text-xs text-amber-900 dark:text-amber-200">
+            <div className="mb-6 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-2xl p-4 text-xs text-amber-900 dark:text-amber-200">
               Thiếu biến môi trường Supabase trên Vercel (<code>VITE_SUPABASE_URL</code>, <code>VITE_SUPABASE_ANON_KEY</code>).
             </div>
           )}
 
           {dataError && isSupabaseConfigured && (
-            <div className="mb-6 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 rounded-2xl p-4 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between gap-3">
+            <div className="mb-6 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-2xl p-4 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between gap-3">
               <span>{dataError}</span>
               <button
                 onClick={loadCurriculum}
-                className="px-3 py-1.5 bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 rounded-lg font-bold shrink-0 flex items-center gap-1"
+                className="px-3 py-1.5 bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 rounded-lg font-semibold shrink-0 flex items-center gap-1"
               >
                 <RefreshCw className="w-3.5 h-3.5" /> Thử lại
               </button>
             </div>
           )}
 
-          {/* ==================== VIEW 1: CLEAN SLOGAN HOME LAUNCHPAD ==================== */}
+          {/* ==================== VIEW 1: EDITORIAL STUDIO BENTO HOME ==================== */}
           {view === 'home' && (
-            <div className="space-y-8">
-              {/* Giant Slogan Hero + Midterm Sprint Countdown (10/02) */}
-              <section className="relative overflow-hidden bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl px-6 py-8 sm:px-10 sm:py-11 text-center shadow-xl border border-indigo-500/20">
-                <div className="relative z-10 max-w-3xl mx-auto space-y-4">
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-200 text-xs font-extrabold tracking-wide">
-                      <Target className="w-3.5 h-3.5 text-rose-300" />
-                      Thi giữa kỳ ({midtermDate.split('-').reverse().join('/')}) · Còn {daysToMidterm} ngày
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/10 border border-white/15 text-indigo-200 text-xs font-bold">
-                      <Clock className="w-3.5 h-3.5 text-amber-300" />
-                      IHK 2028 · {daysToExam} ngày
-                    </span>
+            <PageView viewKey="home" className="space-y-6">
+              {/* Clean Editorial Page Heading (Zero slogan, zero visual noise) */}
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-1">
+                <div className="space-y-1">
+                  <p className="text-[11px] font-semibold uppercase tracking-widest text-indigo-600 dark:text-indigo-400">
+                    Veranstaltungskaufmann · IHK
+                  </p>
+                  <h1 className="font-serif text-3xl sm:text-4xl font-medium text-slate-900 dark:text-white tracking-tight">
+                    LernPlan 2028
+                  </h1>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playTap();
+                      triggerAddKnowledge('');
+                    }}
+                    className="px-3.5 py-2 rounded-xl btn-studio-primary text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Nạp tài liệu
+                  </button>
+                </div>
+              </div>
+
+              {/* Primary 12-Column Bento Overview */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                {/* Card A: Study Continuity & Progress */}
+                <SpotlightCard className="lg:col-span-7 rounded-2xl p-6 flex flex-col justify-between gap-5">
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold uppercase tracking-wider text-[11px] text-slate-400">
+                        Tiến độ học tập
+                      </span>
+                      <span className="font-mono text-xs font-semibold text-slate-700 dark:text-slate-300 tabular-nums">
+                        {lessonProgressSummary.completed}/{lessons.length} bài ({completionPct}%)
+                      </span>
+                    </div>
+
+                    <div className="w-full h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                      <motion.div
+                        initial={{ width: 0 }}
+                        animate={{ width: `${Math.max(completionPct, lessons.length ? 2 : 0)}%` }}
+                        transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
+                        className="h-full bg-indigo-600 dark:bg-indigo-400 rounded-full"
+                      />
+                    </div>
+
+                    {resumeLessonObj ? (
+                      <div className="pt-1 space-y-1">
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {subjectMap[resumeLessonObj.subject_id] || 'Bài học tiếp theo'}
+                        </p>
+                        <h2 className="font-serif text-xl sm:text-2xl font-medium text-slate-900 dark:text-white leading-snug">
+                          {resumeLessonObj.title_de}
+                        </h2>
+                        {showVn && resumeLessonObj.title_vn && (
+                          <p className="text-xs text-slate-500 dark:text-slate-400">{resumeLessonObj.title_vn}</p>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-sm text-slate-500 dark:text-slate-400 pt-2">
+                        Nạp bài học đầu tiên để bắt đầu lộ trình ôn tập.
+                      </p>
+                    )}
                   </div>
 
-                  <h1 className="text-3xl sm:text-5xl font-black tracking-tight leading-[1.12] bg-gradient-to-r from-white via-indigo-100 to-amber-200 bg-clip-text text-transparent">
-                    Vì 1 tương lai không trật tốt nghiệp
-                  </h1>
+                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                    {resumeLessonObj && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playTap();
+                          openLesson(resumeLessonObj.id, 'study');
+                        }}
+                        className="px-4 py-2 rounded-xl btn-studio-primary text-xs font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <Play className="w-3.5 h-3.5" /> Tiếp tục học
+                      </button>
+                    )}
+                    {dueCardsCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playTap();
+                          navigate('flashcards');
+                        }}
+                        className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold transition active:scale-95"
+                      >
+                        Ôn <span className="font-mono">{dueCardsCount}</span> thẻ
+                      </button>
+                    )}
+                    {unresolvedMistakesCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playTap();
+                          navigate('mistakes');
+                        }}
+                        className="px-3.5 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-950/80 text-rose-700 dark:text-rose-300 border border-rose-200/80 dark:border-rose-900/70 text-xs font-semibold transition active:scale-95"
+                      >
+                        <span className="font-mono">{unresolvedMistakesCount}</span> lỗi sai
+                      </button>
+                    )}
+                  </div>
+                </SpotlightCard>
 
-                  {lessons.length > 0 && (
-                    <div className="mt-4 bg-white/10 backdrop-blur border border-white/15 rounded-2xl p-4 text-left space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="font-extrabold text-amber-200">
-                          🎯 Mục tiêu hôm nay: {lessonProgressSummary.perDay > 0 ? `${lessonProgressSummary.perDay} bài học` : 'Ôn luyện đề'} · {dueCardsCount} thẻ SRS đến hạn · {unresolvedMistakesCount} câu sai
-                        </span>
-                        <span className="text-indigo-200 font-bold">
-                          Đã nắm vững {lessonProgressSummary.completed}/{lessons.length} bài
-                        </span>
-                      </div>
-                      <div className="w-full h-2 bg-white/15 rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-gradient-to-r from-emerald-400 to-teal-300 rounded-full transition-all"
-                          style={{ width: `${Math.round((lessonProgressSummary.completed / Math.max(1, lessons.length)) * 100)}%` }}
-                        />
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                        {resumeLessonObj && (
-                          <button
-                            type="button"
-                            onClick={() => openLesson(resumeLessonObj.id, 'study')}
-                            className="px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow transition max-w-full"
-                          >
-                            <Play className="w-3.5 h-3.5 shrink-0" />
-                            <span className="truncate">Tiếp tục học: {resumeLessonObj.title_de}</span>
-                          </button>
-                        )}
-                        {dueCardsCount > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => navigate('flashcards')}
-                            className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold transition"
-                          >
-                            Ôn {dueCardsCount} thẻ đến hạn
-                          </button>
-                        )}
-                        {unresolvedMistakesCount > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => navigate('mistakes')}
-                            className="px-3.5 py-2 rounded-xl bg-rose-500/80 hover:bg-rose-500 text-white text-xs font-bold transition"
-                          >
-                            Thi lại {unresolvedMistakesCount} câu sai
-                          </button>
-                        )}
+                {/* Card B: Exam Milestones & Daily Pace */}
+                <SpotlightCard className="lg:col-span-5 rounded-2xl p-6 flex flex-col justify-between gap-5">
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold uppercase tracking-wider text-[11px] text-slate-400">
+                        Lịch thi IHK
+                      </span>
+                      <span className="font-mono text-[11px] text-slate-400">
+                        {midtermDate.split('-').reverse().join('.')}
+                      </span>
+                    </div>
+
+                    <div className="flex items-baseline gap-2.5">
+                      <NumberTicker
+                        value={daysToMidterm}
+                        className="font-mono text-4xl sm:text-5xl font-semibold text-slate-900 dark:text-white tracking-tight"
+                      />
+                      <div className="space-y-0.5">
+                        <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">ngày nữa</p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">Zwischenprüfung</p>
                       </div>
                     </div>
-                  )}
-                </div>
-              </section>
+                  </div>
 
-              {/* Feature Icon Launcher Grid */}
-              <section className="space-y-3">
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-4">
-                  {homeLauncherTiles.map((tile) => {
-                    const Icon = tile.icon;
-                    return (
-                      <button
-                        key={tile.id}
-                        onClick={tile.onClick}
-                        className="group relative bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 text-left shadow-sm hover:shadow-lg hover:-translate-y-0.5 hover:border-indigo-300 dark:hover:border-indigo-700 transition-all flex flex-col items-start gap-4"
-                      >
-                        {tile.badge && (
-                          <span className="absolute top-4 right-4 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-rose-500 text-white shadow">
+                  <div className="grid grid-cols-2 gap-3 pt-4 border-t border-slate-100 dark:border-slate-800/80">
+                    <div className="space-y-0.5">
+                      <p className="text-[11px] text-slate-400">Nhịp độ gợi ý</p>
+                      <p className="font-mono text-sm font-semibold text-slate-900 dark:text-white tabular-nums">
+                        {lessonProgressSummary.perDay > 0 ? `${lessonProgressSummary.perDay} bài / ngày` : 'Luyện đề'}
+                      </p>
+                    </div>
+                    <div className="space-y-0.5">
+                      <p className="text-[11px] text-slate-400">Abschlussprüfung</p>
+                      <p className="font-mono text-sm font-semibold text-slate-900 dark:text-white tabular-nums">
+                        {daysToExam} ngày
+                      </p>
+                    </div>
+                  </div>
+                </SpotlightCard>
+              </div>
+
+              {/* Workspace Modules Bento Grid (Monochrome Editorial Cards) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                {workspaceBentoTiles.map((tile) => {
+                  const Icon = tile.icon;
+                  return (
+                    <SpotlightCard
+                      key={tile.id}
+                      interactive
+                      onClick={tile.onClick}
+                      className="group rounded-2xl p-5 flex items-start justify-between gap-3"
+                    >
+                      <div className="space-y-3 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/70 text-slate-700 dark:text-slate-200 flex items-center justify-center group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
+                          <Icon className="w-4 h-4" />
+                        </div>
+                        <div className="space-y-0.5">
+                          <h3 className="text-sm font-bold text-slate-900 dark:text-white tracking-tight">
+                            {tile.title}
+                          </h3>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 truncate">{tile.meta}</p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col items-end justify-between self-stretch shrink-0">
+                        {tile.badge ? (
+                          <span
+                            className={`px-2 py-0.5 rounded-md font-mono text-[10px] font-bold tabular-nums ${
+                              tile.danger
+                                ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                                : 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                            }`}
+                          >
                             {tile.badge}
                           </span>
+                        ) : (
+                          <span />
                         )}
-                        <div
-                          className={`w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-br ${tile.gradient} text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform`}
-                        >
-                          <Icon className="w-6 h-6 sm:w-7 sm:h-7" />
-                        </div>
-                        <div className="space-y-1">
-                          <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition">
-                            {tile.title}
-                          </h2>
-                          <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 leading-snug">
-                            {tile.desc}
-                          </p>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-            </div>
+                        <ChevronRight className="w-4 h-4 text-slate-300 dark:text-slate-600 group-hover:text-slate-600 dark:group-hover:text-slate-300 group-hover:translate-x-0.5 transition-all" />
+                      </div>
+                    </SpotlightCard>
+                  );
+                })}
+              </div>
+            </PageView>
           )}
 
           {/* ==================== VIEW 2: SUBJECTS & LESSONS CURRICULUM ==================== */}
@@ -3814,9 +3980,9 @@ ${item.text}`
               {/* Header & Admin Quick Actions */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">Môn học & Lộ trình kiến thức</h1>
+                  <h1 className="font-serif text-2xl sm:text-3xl font-medium text-slate-900 dark:text-white tracking-tight">Môn học</h1>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Quản lý gọn theo đúng mã môn trên trường (VKO, BWT, RW, BuB, IuF, Mt, PuG, D) — không dính tên giáo viên, không chia vụn
+                    Danh sách môn học và bài giảng song ngữ Đức–Việt theo chương trình Ausbildung.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -3825,9 +3991,9 @@ ${item.text}`
                       <button
                         onClick={() => openOverlay('batchAudit', () => setShowBatchAuditModal(true))}
                         title="Tự động quét 100% bài học đối chiếu với ảnh bản gốc, thẩm định luật/toán/dịch VN và tự vá mọi bài lỗi"
-                        className="px-3 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-extrabold rounded-xl flex items-center gap-1.5 shadow-sm transition"
+                        className="px-3 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 text-xs font-semibold rounded-xl flex items-center gap-1.5 transition"
                       >
-                        <ShieldCheck className="w-3.5 h-3.5" /> Quét & Vá tự động
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Kiểm tra & Cập nhật
                       </button>
                       <button
                         onClick={() => {
@@ -3865,7 +4031,7 @@ ${item.text}`
                   )}
                   <button
                     onClick={() => triggerAddKnowledge(subjectFilterId !== 'all' ? subjectFilterId : '')}
-                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-sm"
+                    className="px-4 py-2 btn-studio-primary text-xs font-semibold rounded-xl flex items-center gap-1.5"
                   >
                     <Plus className="w-4 h-4" /> Nạp OneNote / PDF
                   </button>
@@ -4776,7 +4942,7 @@ ${item.text}`
                       <Volume2 className="w-4 h-4" /> Nghe khái quát
                     </button>
                   </div>
-                  <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white leading-tight">
+                  <h1 className="font-serif text-2xl sm:text-3xl font-medium text-slate-900 dark:text-white leading-tight tracking-tight">
                     <RichContent text={activeLesson.title_de} isGerman dictMode={dictMode} onWordClick={handleWordClick} />
                   </h1>
                   {showVn && activeLesson.title_vn && (
@@ -4869,29 +5035,43 @@ ${item.text}`
                   )}
                 </div>
 
-                {/* 4 Clean Lesson Tabs: Học bài | Từ vựng | Flashcards | Bài Test */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2">
+                {/* Segmented Lesson Navigation Tabs */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1.5 rounded-2xl bg-slate-100/90 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-800">
                   {[
-                    { id: 'study', label: '1. Học bài', count: `${activeSections.length} mục` },
-                    { id: 'vocab', label: '2. Từ vựng', count: `${activeVocabs.length} từ` },
-                    { id: 'cards', label: '3. Flashcards', count: `${activeCards.length} thẻ` },
-                    { id: 'quiz', label: '4. Bài Test', count: `${activeQuiz.length} câu` },
-                  ].map((t) => (
-                    <button
-                      key={t.id}
-                      onClick={() => switchLessonTab(t.id)}
-                      className={`py-3 px-3 rounded-2xl text-center border transition ${
-                        lessonTab === t.id
-                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
-                          : 'bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
-                      }`}
-                    >
-                      <div className="text-xs sm:text-sm font-bold">{t.label}</div>
-                      <div className={`text-[11px] mt-0.5 ${lessonTab === t.id ? 'text-indigo-200' : 'text-slate-400'}`}>
-                        {t.count}
-                      </div>
-                    </button>
-                  ))}
+                    { id: 'study', label: 'Bài học', count: `${activeSections.length} mục` },
+                    { id: 'vocab', label: 'Từ vựng', count: `${activeVocabs.length} từ` },
+                    { id: 'cards', label: 'Flashcard', count: `${activeCards.length} thẻ` },
+                    { id: 'quiz', label: 'Kiểm tra', count: `${activeQuiz.length} câu` },
+                  ].map((t) => {
+                    const active = lessonTab === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => {
+                          playTap();
+                          switchLessonTab(t.id);
+                        }}
+                        className={`relative py-2.5 px-3 rounded-xl text-center transition-colors ${
+                          active
+                            ? 'text-slate-900 dark:text-white'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="lessonTabPill"
+                            transition={SPRING_SNAPPY}
+                            className="absolute inset-0 bg-white dark:bg-slate-900 rounded-xl shadow-sm border border-slate-200/80 dark:border-slate-700/80"
+                          />
+                        )}
+                        <div className="relative z-10 text-xs font-bold">{t.label}</div>
+                        <div className="relative z-10 font-mono text-[10px] mt-0.5 opacity-70 tabular-nums">
+                          {t.count}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </section>
 
@@ -5030,7 +5210,7 @@ ${item.text}`
                                 ) : (
                                   <>
                                     <Lightbulb className="w-4 h-4" />
-                                    {isExplainOpen ? 'Ẩn giải thích' : 'Giải thích dễ hiểu & Ví dụ'}
+                                    {isExplainOpen ? 'Ẩn giải thích' : 'Giải thích & Ví dụ'}
                                   </>
                                 )}
                               </button>
@@ -5161,7 +5341,7 @@ ${item.text}`
                                 <div className="space-y-2">
                                   <div className="flex items-center justify-between">
                                     <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
-                                      <Sparkles className="w-3.5 h-3.5" /> Giải thích dễ hiểu (Einfach erklärt)
+                                      <Sparkles className="w-3.5 h-3.5" /> Giải thích (Einfach erklärt)
                                     </span>
                                     {sec.explanation_de && (
                                       <button onClick={() => speakGerman(sec.explanation_de, ttsRate)} className="p-1.5 rounded-lg bg-white/80 dark:bg-slate-800 text-emerald-700">
@@ -5203,7 +5383,7 @@ ${item.text}`
                                 )}
                                 {sec.exam_tip_vn && (
                                   <div className="bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 rounded-xl px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200 space-y-1">
-                                    <strong className="block">Mẹo đi thi IHK:</strong>
+                                    <strong className="block">Lưu ý thi IHK:</strong>
                                     <RichContent text={sec.exam_tip_vn} mixedGerman dictMode={dictMode} onWordClick={handleWordClick} />
                                   </div>
                                 )}
@@ -5261,7 +5441,7 @@ ${item.text}`
                                   rows={2}
                                   value={sectionNotes[sec.id] || ''}
                                   onChange={(e) => setSectionNotes((prev) => ({ ...prev, [sec.id]: e.target.value }))}
-                                  placeholder="Tự ghi mẹo nhớ, ví dụ ở chỗ làm blu bowl hoặc lưu ý riêng của bạn..."
+                                  placeholder="Ghi chú cá nhân cho mục này..."
                                   className="flex-1 p-2.5 text-xs bg-amber-50/50 dark:bg-slate-800 border border-amber-200 dark:border-slate-700 rounded-xl"
                                 />
                                 <button
@@ -5395,7 +5575,7 @@ ${item.text}`
                           </div>
                           <div className="min-w-0">
                             <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                              Gia sư AI giải đáp riêng cho Bài Test này
+                              Trợ lý AI · Bài kiểm tra
                             </h3>
                             <p className="text-xs text-slate-500 dark:text-slate-400">
                               Kẹt câu số mấy cứ hỏi thẳng (VD: &ldquo;Câu 3 tại sao B sai?&rdquo; hay &ldquo;Câu 5 bấm Casio kiểu gì?&rdquo;) — lưu riêng cho bài test này
@@ -5472,9 +5652,9 @@ ${item.text}`
             <div className="space-y-5">
               <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
-                  <h1 className="text-xl font-extrabold text-slate-900 dark:text-white">Ôn Flashcard tổng hợp (SRS kiểu Anki)</h1>
+                  <h1 className="font-serif text-2xl sm:text-3xl font-medium text-slate-900 dark:text-white tracking-tight">Flashcard</h1>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Thẻ hay quên tự đẩy lên trước · Thẻ đã thuộc hẹn lặp lại sau 3 → 7 → 14 ngày
+                    Hệ thống lặp lại ngắt quãng (SRS) tự sắp xếp thẻ đến hạn ôn tập.
                   </p>
                 </div>
                 <select
@@ -5571,10 +5751,10 @@ ${item.text}`
                       </div>
                       <div className="min-w-0">
                         <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                          Gia sư AI giải đáp riêng cho Phòng thi thử (Altklausuren)
+                          Trợ lý AI · Phòng thi thử
                         </h3>
                         <p className="text-xs text-slate-500 dark:text-slate-400">
-                          Chọn bộ đề muốn hỏi, AI đọc sẵn đề + đáp án mẫu để mổ xẻ bẫy IHK & cách bấm Casio fx-580VN X
+                          Chọn bộ đề để hỏi trực tiếp về đáp án, lập luận và bước tính.
                         </p>
                       </div>
                     </div>
@@ -5683,7 +5863,7 @@ ${item.text}`
                       </div>
                       <div className="min-w-0">
                         <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                          Gia sư AI phân tích Câu sai & Vá lỗ hổng IHK
+                          Trợ lý AI · Phân tích lỗi sai
                         </h3>
                         <p className="text-xs text-slate-500 dark:text-slate-400">
                           AI đã đọc sẵn {unresolvedList.length} câu sai chưa khắc phục của bạn để giải thích lại tận gốc
@@ -5760,6 +5940,8 @@ ${item.text}`
               setShowVn={setShowVn}
               ttsRate={ttsRate}
               setTtsRate={setTtsRate}
+              soundEnabled={soundEnabled}
+              setSoundEnabled={setSoundEnabled}
               midtermDate={midtermDate}
               setMidtermDate={setMidtermDate}
               user={user}
@@ -5773,6 +5955,59 @@ ${item.text}`
             />
           )}
         </main>
+
+        {/* MOBILE FLOATING GLASS BOTTOM DOCK (iOS Native Feel) */}
+        {boardLightboxIndex === null && (
+          <nav
+            aria-label="Điều hướng nhanh"
+            className="lg:hidden fixed bottom-3 inset-x-3 z-30 bg-white/88 dark:bg-slate-900/88 backdrop-blur-xl border border-slate-200/90 dark:border-slate-800/90 rounded-2xl px-1.5 py-1.5 shadow-xl flex items-center justify-around"
+            style={{ paddingBottom: 'max(0.375rem, env(safe-area-inset-bottom))' }}
+          >
+            {[
+              { id: 'home', label: 'Tổng quan', icon: Home, onClick: () => navigate('home') },
+              { id: 'subjects', label: 'Môn học', icon: BookOpen, onClick: () => navigate('subjects') },
+              { id: 'flashcards', label: 'Flashcard', icon: Layers, badge: dueCardsCount > 0 ? dueCardsCount : null, onClick: () => navigate('flashcards') },
+              { id: 'exams', label: 'Thi thử', icon: FileCheck2, onClick: () => navigate('exams') },
+              { id: 'add', label: 'Thêm', icon: Plus, onClick: () => triggerAddKnowledge('') },
+            ].map((tabItem) => {
+              const Icon = tabItem.icon;
+              const active =
+                view === tabItem.id || (view === 'lesson' && tabItem.id === 'subjects');
+              return (
+                <button
+                  key={tabItem.id}
+                  type="button"
+                  onClick={() => {
+                    playTap();
+                    tabItem.onClick();
+                  }}
+                  className={`relative flex-1 flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl transition-colors ${
+                    active
+                      ? 'text-slate-900 dark:text-white'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="mobileDockPill"
+                      transition={SPRING_SNAPPY}
+                      className="absolute inset-0 bg-slate-100 dark:bg-slate-800 rounded-xl"
+                    />
+                  )}
+                  <span className="relative z-10">
+                    <Icon className={`w-4 h-4 ${active ? 'text-indigo-600 dark:text-indigo-400' : ''}`} />
+                    {tabItem.badge ? (
+                      <span className="absolute -top-1.5 -right-2.5 min-w-[15px] h-[15px] px-1 rounded-full bg-indigo-600 text-white font-mono text-[9px] font-bold flex items-center justify-center">
+                        {tabItem.badge > 99 ? '99+' : tabItem.badge}
+                      </span>
+                    ) : null}
+                  </span>
+                  <span className="relative z-10 text-[10px] font-semibold leading-none">{tabItem.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        )}
       </div>
 
       {/* FLOATING HIGHLIGHT-TO-ASK PILL TRONG BÀI HỌC (tô đen chữ -> bấm "↳ Hỏi Gia sư AI") */}

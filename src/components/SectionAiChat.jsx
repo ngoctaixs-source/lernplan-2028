@@ -149,7 +149,7 @@ export default function SectionAiChat({
       return [
         { label: 'Giải thích câu hay nhầm nhất', text: 'Trong bài test này, câu nào dễ dính bẫy IHK nhất? Giải thích rõ tại sao các đáp án nhiễu lại sai.' },
         { label: 'Cách bấm Casio bài test', text: 'Nếu bài test này có câu tính toán/kế toán, hãy chỉ tao công thức và từng phím bấm trên Casio fx-580VN X.' },
-        { label: 'Tóm tắt mẹo ăn điểm', text: 'Tóm tắt ngắn gọn 3 mẹo nhớ từ khóa tiếng Đức ăn điểm cho toàn bộ bài test này.' },
+        { label: 'Tóm tắt từ khóa trọng tâm', text: 'Tóm tắt ngắn gọn 3 mẹo nhớ từ khóa tiếng Đức ăn điểm cho toàn bộ bài test này.' },
         { label: 'Cho 1 câu tương tự luyện tay', text: 'Hỏi ngược lại tao 1 câu tình huống thực tế tương tự bài test này để tao tự trả lời rồi mày chấm.' },
       ];
     }
@@ -172,7 +172,7 @@ export default function SectionAiChat({
     return [
       { label: 'Giải thích bình dân hơn', text: 'Giải thích mục này theo kiểu đời thường dễ hiểu nhất đi, đừng dùng văn sách giáo khoa khô khan.' },
       { label: 'Ví dụ thực tế ngành sự kiện', text: 'Cho tao 1 tình huống thực tế sống động trong ngành sự kiện ở Đức để nhớ ngay kiến thức mục này.' },
-      { label: '3 ý ăn điểm thi IHK', text: 'Tóm tắt 3 ý cốt lõi kèm từ khóa tiếng Đức bắt buộc phải viết nếu ra thi IHK phần này.' },
+      { label: '3 ý trọng tâm cần nhớ', text: 'Tóm tắt 3 ý cốt lõi kèm từ khóa tiếng Đức bắt buộc phải viết nếu ra thi IHK phần này.' },
       { label: 'Hỏi ngược lại tao 1 câu', text: 'Đặt cho tao 1 câu hỏi tình huống ngắn về đúng mục này để tao tự trả lời rồi mày chấm và sửa giúp.' },
     ];
   }, [contextType, isMathHeavy]);

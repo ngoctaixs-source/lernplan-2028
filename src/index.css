@@ -2,6 +2,72 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ============================================================================
+   DUAL-THEME DESIGN TOKENS
+   Light Mode: Warm Editorial Studio (Claude / Notion / Craft)
+   Dark Mode:  Precision Obsidian (Linear / Raycast / Vercel)
+   ============================================================================ */
+:root {
+  /* Warm Editorial Paper & Stone Neutral Scale */
+  --c-slate-50: 247 245 240;    /* #F7F5F0 warm paper canvas */
+  --c-slate-100: 239 236 229;   /* #EFECE5 warm stone tint */
+  --c-slate-200: 226 221 211;   /* #E2DDD3 crisp hairline border */
+  --c-slate-300: 207 201 190;   /* #CFC9BE */
+  --c-slate-400: 145 138 128;   /* #918A80 muted label */
+  --c-slate-500: 107 101 93;    /* #6B655D secondary text */
+  --c-slate-600: 76 72 66;      /* #4C4842 */
+  --c-slate-700: 52 49 45;      /* #34312D */
+  --c-slate-800: 33 31 29;      /* #211F1D */
+  --c-slate-900: 24 23 21;      /* #181715 primary ink */
+  --c-slate-950: 14 13 12;      /* #0E0D0C */
+
+  /* Editorial Terracotta / Warm Copper Brand Accent */
+  --c-accent-50: 253 245 241;   /* #FDF5F1 */
+  --c-accent-100: 250 232 223;  /* #FAE8DF */
+  --c-accent-200: 242 206 190;  /* #F2CEBE */
+  --c-accent-300: 230 169 144;  /* #E6A990 */
+  --c-accent-400: 215 127 94;   /* #D77F5E */
+  --c-accent-500: 198 93 56;    /* #C65D38 */
+  --c-accent-600: 179 75 39;    /* #B34B27 */
+  --c-accent-700: 148 59 29;    /* #943B1D */
+  --c-accent-800: 120 48 25;    /* #783019 */
+  --c-accent-900: 97 40 22;     /* #612816 */
+  --c-accent-950: 54 20 10;     /* #36140A */
+}
+
+.dark {
+  /* True Neutral Graphite / Matte Obsidian (ZERO blue-purple AI tint!) */
+  --c-slate-50: 250 250 250;    /* #FAFAFA */
+  --c-slate-100: 244 244 245;   /* #F4F4F5 */
+  --c-slate-200: 228 228 231;   /* #E4E4E7 */
+  --c-slate-300: 212 212 216;   /* #D4D4D8 */
+  --c-slate-400: 152 152 162;   /* #9898A2 */
+  --c-slate-500: 113 113 122;   /* #71717A */
+  --c-slate-600: 66 66 74;      /* #42424A */
+  --c-slate-700: 41 41 47;      /* #29292F hairline border */
+  --c-slate-800: 26 26 30;      /* #1A1A1E subtle elevated hover */
+  --c-slate-900: 17 17 19;      /* #111113 card surface */
+  --c-slate-950: 9 9 11;        /* #09090B deep obsidian canvas */
+
+  /* Luminous Warm Copper for Precision Dark Mode */
+  --c-accent-50: 253 245 241;
+  --c-accent-100: 250 232 223;
+  --c-accent-200: 242 206 190;
+  --c-accent-300: 235 174 150;  /* #EBAE96 */
+  --c-accent-400: 228 136 105;  /* #E48869 */
+  --c-accent-500: 217 115 80;   /* #D97350 */
+  --c-accent-600: 204 97 62;    /* #CC613E */
+  --c-accent-700: 168 74 44;
+  --c-accent-800: 92 43 27;
+  --c-accent-900: 56 27 18;
+  --c-accent-950: 36 18 12;     /* #24120C */
+}
+
+html {
+  scroll-behavior: smooth;
+  -webkit-tap-highlight-color: transparent;
+}
+
 html.font-scale-sm {
   font-size: 14px;
 }
@@ -12,23 +78,76 @@ html.font-scale-lg {
   font-size: 18px;
 }
 
+body {
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  text-rendering: optimizeLegibility;
+}
+
+/* Precision Tabular Numbers for Timers, Scores, Badges */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Architectural Studio Ambient Background */
+.studio-grid-dark {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.065) 1px, transparent 1px);
+  background-size: 24px 24px;
+  mask-image: radial-gradient(ellipse 75% 55% at 50% 0%, black 0%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 75% 55% at 50% 0%, black 0%, transparent 100%);
+}
+
+.studio-grid-light {
+  background-image: radial-gradient(rgba(24, 23, 21, 0.055) 1px, transparent 1px);
+  background-size: 24px 24px;
+  mask-image: radial-gradient(ellipse 80% 50% at 50% 0%, black 0%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 80% 50% at 50% 0%, black 0%, transparent 100%);
+}
+
+/* Hairline Top Highlight for Dark Mode Cards (Linear / Raycast tactile finish) */
+.dark .studio-card {
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.045), 0 1px 2px 0 rgba(0, 0, 0, 0.45);
+}
+
+.studio-card {
+  box-shadow: 0 1px 2px rgba(24, 23, 21, 0.04), 0 1px 1px rgba(24, 23, 21, 0.02);
+}
+
+/* Primary Monochrome Studio Button (Obsidian in Light, Crisp Ivory in Dark) */
+.btn-studio-primary {
+  background-color: #181715;
+  color: #FAF9F6;
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.16s ease, box-shadow 0.16s ease;
+}
+.btn-studio-primary:hover {
+  background-color: #2B2926;
+}
+.btn-studio-primary:active {
+  transform: scale(0.975);
+}
+.dark .btn-studio-primary {
+  background-color: #F4F4F5;
+  color: #09090B;
+}
+.dark .btn-studio-primary:hover {
+  background-color: #FFFFFF;
+}
+
+/* 3D Flashcard Helpers */
 .perspective-1000 {
   perspective: 1200px;
 }
-
 .transform-style-3d {
   transform-style: preserve-3d;
 }
-
 .backface-hidden {
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
 }
-
 .rotate-y-180 {
   transform: rotateY(180deg);
 }
 
+/* Minimal Scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -37,9 +156,15 @@ html.font-scale-lg {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+  background: rgba(145, 138, 128, 0.32);
   border-radius: 9999px;
 }
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(145, 138, 128, 0.52);
+}
 .dark ::-webkit-scrollbar-thumb {
-  background: #334155;
+  background: rgba(113, 113, 122, 0.35);
+}
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(161, 161, 170, 0.55);
 }

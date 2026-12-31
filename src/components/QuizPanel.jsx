@@ -493,7 +493,7 @@ export default function QuizPanel({
                       >
                         {isMcCorrect ? (
                           <>
-                            <CheckCircle2 className="w-4 h-4" /> Chính xác! (100%)
+                            <CheckCircle2 className="w-4 h-4" /> Chính xác
                           </>
                         ) : (
                           <>

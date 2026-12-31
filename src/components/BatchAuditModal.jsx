@@ -1157,12 +1157,12 @@ export default function BatchAuditModal({
         {/* Header */}
         <div className="p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-emerald-500 to-indigo-600 text-white flex items-center justify-center shadow-sm shrink-0">
+            <div className="w-11 h-11 rounded-2xl bg-slate-900 dark:bg-slate-100 dark:text-slate-900 text-white flex items-center justify-center shadow-sm shrink-0">
               <ShieldCheck className="w-6 h-6" />
             </div>
             <div className="min-w-0">
               <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white truncate">
-                Tự động Quét & Vá 100% bài bị thiếu (3 Pha · OpenRouter Live)
+                Kiểm tra & bổ sung nội dung bài học
               </h2>
               <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400">
                 Tự dò model sống · OCR song song 3x · Trích dẫn [Trang X] · Liên kết bài cùng môn · Đếm tiền từng xu
@@ -1267,7 +1267,7 @@ export default function BatchAuditModal({
               <div className="text-[10px] text-emerald-600/70 dark:text-emerald-400/70">Lưu thẳng Supabase</div>
             </div>
             <div className="p-3 rounded-2xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/70">
-              <div className="text-[11px] font-bold text-sky-700 dark:text-sky-300">Đã kiểm đủ 100%</div>
+              <div className="text-[11px] font-bold text-sky-700 dark:text-sky-300">Đã đạt chuẩn</div>
               <div className="text-xl font-black text-sky-600 dark:text-sky-400">{counts.ok}</div>
               <div className="text-[10px] text-sky-600/70 dark:text-sky-400/70">Không sót ý nào</div>
             </div>
@@ -1357,7 +1357,7 @@ export default function BatchAuditModal({
               </div>
               <div className="h-2.5 bg-white dark:bg-slate-900 rounded-full overflow-hidden border border-indigo-200 dark:border-indigo-800">
                 <div
-                  className="h-full bg-gradient-to-r from-indigo-600 to-emerald-500 transition-all duration-500"
+                  className="h-full bg-indigo-600 dark:bg-indigo-400 transition-all duration-500"
                   style={{ width: `${Math.max(5, progressPct)}%` }}
                 />
               </div>
@@ -1412,7 +1412,7 @@ export default function BatchAuditModal({
               { id: 'all', label: `Tất cả (${counts.total})` },
               { id: 'pending', label: `Chờ quét (${counts.pending})` },
               { id: 'patched', label: `Đã tự vá (${counts.patched})` },
-              { id: 'ok', label: `Đủ 100% (${counts.ok})` },
+              { id: 'ok', label: `Đạt chuẩn (${counts.ok})` },
               { id: 'error', label: `Lỗi (${counts.errors})` },
               { id: 'no_images', label: `Không ảnh gốc (${counts.noPhotos})` },
             ].map((t) => (
@@ -1477,7 +1477,7 @@ export default function BatchAuditModal({
                           </span>
                         ) : st === 'ok' ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-sky-600 text-white">
-                            <CheckCircle2 className="w-3 h-3" /> Đủ 100%
+                            <CheckCircle2 className="w-3 h-3" /> Đạt chuẩn
                           </span>
                         ) : st === 'error' ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-600 text-white">
@@ -1611,7 +1611,7 @@ export default function BatchAuditModal({
                   type="button"
                   disabled={counts.pending === 0}
                   onClick={() => runAutoScanAndPatch({ retryErrorsOnly: false })}
-                  className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-indigo-600 hover:from-emerald-700 hover:to-indigo-700 disabled:opacity-40 text-white text-xs font-extrabold shadow-md inline-flex items-center gap-2"
+                  className="px-5 py-2.5 rounded-xl btn-studio-primary disabled:opacity-40 text-white text-xs font-extrabold shadow-md inline-flex items-center gap-2"
                 >
                   {counts.ok + counts.patched > 0 ? <Play className="w-4 h-4" /> : <Sparkles className="w-4 h-4" />}
                   {counts.pending === 0
