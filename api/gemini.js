@@ -997,7 +997,7 @@ export default async function handler(req, res) {
     const t0 = Date.now();
     const report = {
       ok: false,
-      version: 'v32-final-reliable',
+      version: 'v33-exam-lab-pro',
       activeEngine: null,
       openrouterConfigured: Boolean(orKey),
       latencyMs: null,
@@ -1084,6 +1084,7 @@ export default async function handler(req, res) {
       'fill_missing_sections',
       'generate_study_pack',
       'filter_pdf_pages',
+      'analyze_exam_pdf',
       'import_exam_batch',
       'generate_more_cards',
       'generate_more_quiz',
@@ -1582,50 +1583,223 @@ ANTWORTE AUSSCHLIESSLICH MIT VALIDEM JSON:
     // =========================================================================
     // ACTION 2: NẠP ĐỀ THI CŨ (ALTKLAUSUREN)
     // =========================================================================
+    // =========================================================================
+    // ACTION 2B: TỰ ĐỘNG PHÂN TÍCH BÌA ĐỀ, ĐIỀU LUẬT, HỒ SƠ CÔNG TY & BẢNG ĐÁP ÁN IHK
+    // =========================================================================
+    if (action === 'analyze_exam_pdf') {
+      const {
+        fileName = '',
+        coverText = '',
+        profileText = '',
+        solutionText = '',
+        pageSummaries = [],
+      } = payload || {};
+
+      const summariesBlock = (Array.isArray(pageSummaries) ? pageSummaries : [])
+        .map((p) => `Seite ${p.pageNum} (${p.charCount || 0} Zeichen${p.hasImage ? ', hat Bild/Grafik' : ''}): ${String(p.preview || '').slice(0, 320)}`)
+        .join('\n');
+
+      const prompt = `Du bist ein IHK-Prüfungsexperte für den Ausbildungsberuf "Veranstaltungskaufmann / Veranstaltungskauffrau" (AkA Nürnberg).
+Analysiere das Deckblatt, die Unternehmensdaten, die Seitenübersicht und ggf. die offiziellen Lösungsseiten dieser echten Prüfungs-PDF.
+
+DATEINAME: "${fileName}"
+
+DECKBLATT (SEITE 1):
+${String(coverText || '').slice(0, 5000)}
+
+UNTERNEHMENSPROFIL / SEITE 2:
+${String(profileText || '').slice(0, 4500)}
+
+SEITENÜBERSICHT ALLER SEITEN:
+${summariesBlock.slice(0, 8000)}
+
+${solutionText?.trim() ? `ERKANNTES LÖSUNGSBLATT / LÖSUNGEN:\n${String(solutionText).slice(0, 14000)}` : 'KEIN SEPARATES LÖSUNGSBLATT IM TEXT ERKANNT.'}
+
+AUFGABE:
+1. Klassifiziere die Prüfung exakt:
+   - category: "Zwischenprüfung" | "Abschlussprüfung Teil 1" | "Abschlussprüfung Teil 2" | "Klassenarbeit"
+   - year (Zahl z. B. 2011), season ("Frühjahr" | "Herbst" | "Sommer" | "Winter" | "")
+   - exam_code (z. B. "6522" falls vorhanden)
+   - duration_minutes: EXAKT die offizielle Prüfungszeit vom Deckblatt (z. B. 120 bei "120 Minuten Prüfungszeit", 90 bei "90 Minuten"). Falls nicht angegeben: 120 für Zwischenprüfung, 90 sonst.
+   - total_tasks: EXAKT die offizielle Aufgabenanzahl (z. B. 47).
+   - total_points: Gesamtpunktzahl (meist 100).
+   - points_per_task: exakte Punkte pro Aufgabe (z. B. 2.12765 bei 47 Aufgaben = 100 Punkte, oder null wenn je Aufgabe unterschiedlich).
+   - teilbewertung_tasks: Array aller Aufgabennummern mit Teilbewertung laut Lösungsblatt (z. B. [4, 6, 12, 19, 20, 22, 26, 38, 39, 41, 43, 45]).
+2. Extrahiere:
+   - rules_de: Alle wichtigen Bearbeitungshinweise vom Deckblatt kompakt & vollständig (Originalregeln: Zeit, Lösungsbogen, Teilbewertung, Kontierung Soll/Haben, Taschenrechner).
+   - rules_vn: Bản tóm tắt rõ ràng điều luật phòng thi bằng tiếng Việt.
+   - company_profile_de: Das komplette gemeinsame Unternehmensprofil (z. B. Universal-Event GmbH mit Sitz, HRB, Gegenstand, Mitarbeiter, Abteilungen, Bank) exakt als saubere Markdown-Tabelle/Liste. Leer lassen falls keines vorhanden.
+   - company_profile_vn: Bản dịch tiếng Việt hồ sơ công ty chung (để học viên tra nhanh trong lúc làm bài).
+3. Trenne sauber die Seitenzahlen:
+   - question_page_nums: Alle Seiten, auf denen echte Prüfungsaufgaben stehen (Deckblatt ohne Aufgaben & leere Seiten & reine Lösungsseiten weglassen! Wenn Seite 2 sowohl Unternehmensprofil als auch Aufgabe 1..4 enthält, Seite 2 UNBEDINGT in question_page_nums aufnehmen!).
+   - solution_page_nums: Alle Seiten mit den offiziellen Lösungen ("Lösungen", "Lösungsschlüssel", "Musterlösung").
+4. PARSE JEDE EINZELNE OFFIZIELLE LÖSUNG vom Lösungsblatt in solutions_map (100% wortgetreu!):
+   - Beispiel: "1": { "raw": "2", "funktion": "01", "teilbewertung": false }
+   - Beispiel Multi-Select: "4": { "raw": "[2,5]", "funktion": "01", "teilbewertung": true }
+   - Beispiel Reihenfolge/Zuordnung: "6": { "raw": "4,1,3,5,2", "funktion": "02", "teilbewertung": true }
+   - Beispiel Rechenaufgabe: "27": { "raw": "22,43", "funktion": "10", "teilbewertung": false }
+   - Beispiel Kontierung Soll/Haben: "30": { "raw": "5/4", "funktion": "10", "teilbewertung": false }
+
+ANTWORTE NUR ALS VALIDES JSON:
+{
+  "title_de": "Zwischenprüfung Frühjahr 2011 · Veranstaltungskaufmann (6522)",
+  "title_vn": "Đề thi giữa kỳ IHK mùa Xuân 2011 — Tổ chức sự kiện",
+  "category": "Zwischenprüfung",
+  "year": 2011,
+  "season": "Frühjahr",
+  "year_label": "ZP · Frühjahr 2011",
+  "exam_code": "6522",
+  "duration_minutes": 120,
+  "total_tasks": 47,
+  "total_points": 100,
+  "points_per_task": 2.12765,
+  "teilbewertung_tasks": [4, 6, 12],
+  "rules_de": "120 Minuten Prüfungszeit · 47 Aufgaben...",
+  "rules_vn": "Thời gian 120 phút · 47 câu...",
+  "company_profile_de": "",
+  "company_profile_vn": "",
+  "question_page_nums": [2, 3, 4],
+  "solution_page_nums": [13],
+  "solutions_map": {
+    "1": { "raw": "2", "funktion": "01", "teilbewertung": false }
+  }
+}`;
+
+      const result = await callGemini({
+        parts: [{ text: prompt }],
+        expectJson: true,
+        preferReasoning: false,
+        strictStrong: true,
+        maxTokens: 5200,
+        temperature: 0.05,
+      });
+      return res.status(200).json({ data: result });
+    }
+
+    // =========================================================================
+    // ACTION 2C: SỐ HÓA 100% TRUNG THỰC ĐỀ THI IHK (ĐỦ 7 DẠNG CÂU HỎI TƯƠNG TÁC)
+    // =========================================================================
     if (action === 'import_exam_batch') {
-      const { rawText = '', solutionText = '', images = [], examTitle = '', startNumber = 1 } = payload || {};
+      const {
+        rawText = '',
+        solutionText = '',
+        solutionSlice = '',
+        companyProfile = '',
+        carryOverSituation = '',
+        images = [],
+        examTitle = '',
+        startNumber = 1,
+        pointsPerTask = null,
+      } = payload || {};
       if (!rawText.trim() && (!Array.isArray(images) || images.length === 0)) {
         return res.status(400).json({ error: 'Vui lòng dán nội dung đề thi hoặc tải ảnh trang đề thi.' });
       }
 
-      const safeSolBlock = solutionText?.trim()
-        ? `\n\nOFFIZIELLE LÖSUNGSHINWEISE / MUSTERLÖSUNG (VERBINDLICH übernehmen und exakt darauf abstimmen!):\n${solutionText.trim().slice(0, 12000)}`
+      const safeSolBlock = [
+        solutionSlice?.trim()
+          ? `\n\nOFFIZIELLE IHK-LÖSUNGEN FÜR DIESE AUFGABEN (100% VERBINDLICH — NIEMALS ABWEICHEN!):\n${solutionSlice.trim().slice(0, 6000)}`
+          : '',
+        solutionText?.trim()
+          ? `\n\nZUSÄTZLICHE LÖSUNGSHINWEISE / MUSTERLÖSUNG (VERBINDLICH):\n${solutionText.trim().slice(0, 10000)}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('');
+
+      const safeCompanyBlock = companyProfile?.trim()
+        ? `\n\nGEMEINSAMES UNTERNEHMENSPROFIL DIESER PRÜFUNG (Kontext):\n${companyProfile.trim().slice(0, 1400)}`
         : '';
 
-      const prompt = `Du digitalisierst echte IHK-Altklausuren für den Beruf "Veranstaltungskaufmann" (Deutsch + Vietnamesisch).
-Prüfung: "${examTitle}"
-Startnummer der Aufgaben: ${startNumber}
+      const safeCarryBlock = carryOverSituation?.trim()
+        ? `\n\nFORTLAUFENDE SITUATION VON DER VORHERIGEN SEITE (gilt falls eine Aufgabe darauf Bezug nimmt):\n${carryOverSituation.trim().slice(0, 1200)}`
+        : '';
 
-AUFGABE:
-Extrahiere JEDE Aufgabe aus dem Text / den angehängten Klausurseiten sauber und vollständig.
-- **SELBSTSTÄNDIGKEIT (SEHR WICHTIG!):** Wenn mehrere Teilaufgaben (z. B. Aufgabe 1a, 1b, 1c) auf einer gemeinsamen Ausgangssituation, Tabelle oder einem Beleg beruhen, füge die relevanten Situationsdaten/Zahlen knapp in JEDER betroffenen Aufgabe mit ein, damit keine Aufgabe beim Mischen verwaist!
-- Behalte Tabellen (als Markdown-Tabellen), Zahlen, Paragraphen und Situationsbeschreibungen exakt bei — ERFINDE KEINE Zahlen!
-- Multiple-Choice -> q_type: "mc" mit options und correct_index.
-- Offene Text-, Rechen- oder Zeichnungsaufgabe -> q_type: "essay" mit ausführlicher IHK-Musterlösung (inkl. Rechenweg UND Casio fx-580VN X Tastenfolge in model_answer_vn!).
-- Schätze realistische IHK-Punkte (5, 10, 15 oder 20) oder übernimm Originalpunkte.
-- Übersetze jede Aufgabe klar ins Vietnamesische (question_vn).
+      const defaultPtsHint =
+        Number(pointsPerTask) > 0
+          ? `Jede Aufgabe hat offiziell exakt ${Number(pointsPerTask)} Punkte (speichere exact_points: ${Number(pointsPerTask)}).`
+          : 'Übernimm die Originalpunkte der Aufgabe (oder schätze realistisch 2–15 Punkte).';
+
+      const prompt = `Du digitalisierst echte IHK-Prüfungsaufgaben ("Veranstaltungskaufmann / Veranstaltungskauffrau") zu 100% ORIGINALGETREU (Deutsch + Vietnamesisch).
+Prüfung: "${examTitle}"
+Erwartete Startnummer: ${startNumber}
+${defaultPtsHint}
+
+STRENGE REGELN FÜR 100% ORIGINALGETREUE EXTRAKTION:
+1. NICHTS ERFINDEN, NICHTS VERKÜRZEN, KEINE AUFGABE AUSLASSEN!
+   - Übernimm den deutschen Originaltext, alle Tabellen (sauber als Markdown-Tabelle), Zahlen, Belege und abgedruckte Gesetzesauszüge (§ 1 BetrVG, § 13 ArbSchG usw.) zu 100% exakt.
+   - IGNORIERE nur echte Nicht-Prüfungstexte wie die Umfrage "PRÜFUNGSZEIT - NICHT BESTANDTEIL DER PRÜFUNG!" oder leere Rechenkästchen.
+   - Wenn eine gemeinsame "Situation zur X. bis Y. Aufgabe" über mehreren Aufgaben steht, kopiere sie in "situation_de" UND "situation_vn" bei JEDER betroffenen Aufgabe X..Y!
+   - Notiere bei jeder Aufgabe exakt "source_page_num" (die Seitenzahl aus "=== Seite X ===").
+   - Setze "needs_source_image": true NUR dann, wenn die Aufgabe ein abgedrucktes visuelles Element braucht, das als Text nicht vollständig darstellbar ist (z. B. Gefahrensymbole/Piktogramme, Original-Kontoauszug/Beleg, Organigramm-Zeichnung, Schaubild).
+2. EXAKTE ZUORDNUNG DER 7 INTERAKTIVEN AUFGABENTYPEN (interactive_type):
+   - "single_choice": Genau 1 richtige Antwort aus N Optionen (z. B. 1..5).
+     -> options: [{"de":"...","vn":"..."}, ...], correct_index: 0-basiert (Achtung: Lösung "2" => correct_index: 1!).
+   - "multi_select": Genau K richtige Antworten auswählen (z. B. "welche 2 Inhalte", "Welche 3 Faktoren", Lösung "[2,5]" oder "[2,4,7]").
+     -> options: [{"de":"...","vn":"..."}, ...], required_count: K, correct_indices: 0-basiertes Array (Achtung: Lösung "[2,5]" => correct_indices: [1, 4]!), grading_mode: "teilbewertung".
+   - "ordering": Reihenfolgeaufgabe ("Bringen Sie ... in die richtige Reihenfolge, indem Sie die Ziffern 1 bis N in die Kästchen eintragen", Lösung z. B. "4,1,3,5,2").
+     -> ordering_items: [{"de":"...","vn":"..."}, ...] EXAKT in der von oben nach unten abgedruckten Reihenfolge auf dem Aufgabenblatt!
+     -> correct_order: [4, 1, 3, 5, 2] (= die offiziellen Lösungsziffern von oben nach unten, also 1. Item bekommt Rang 4, 2. Item bekommt Rang 1 usw. — EXAKT wie auf dem IHK-Lösungsbogen!).
+     -> grading_mode: "teilbewertung".
+   - "matching": Zuordnungsaufgabe ("Ordnen Sie zu, indem Sie die Kennziffern ... in die Kästchen neben ... eintragen", Lösung z. B. "1,4,3,5,2" oder "6,1,5").
+     -> matching_sources: [{"num":1,"de":"...","vn":"..."}, ...] (die nummerierten Vorgaben 1..M; bei visuellen Symbolen z. B. "Symbol 1 (siehe Originalbild)").
+     -> matching_targets: [{"de":"...","vn":"..."}, ...] (die Zielbegriffe von oben nach unten).
+     -> correct_matches: [1, 4, 3, 5, 2] (für jedes Target von oben nach unten die richtige Kennziffer aus matching_sources!).
+     -> grading_mode: "teilbewertung".
+   - "numeric": Offene Rechenaufgabe / Zahlenantwort ("Ermitteln Sie...", "Wie viel €...", Lösung z. B. "22,43", "833,33", "210.000,00", "28.571,43", "2.290,00").
+     -> numeric_answer: exakte offizielle Zahl als String (z. B. "22,43"), numeric_unit: "%" oder "€" oder "Stück" oder "", numeric_tolerance: 0.05.
+     -> model_answer_de: Kompletter Rechenweg. model_answer_vn: Giải từng bước cực dễ hiểu + phím bấm máy tính **Casio fx-580VN X**!
+   - "kontierung": Kontierungsaufgabe mit Soll und Haben ("Kontieren Sie ... getrennt nach Soll und Haben", Lösung z. B. "5/4" oder "1,3/4").
+     -> kontierung_accounts: [{"num":1,"de":"Technische Anlagen und Maschinen (0400)","vn":"..."}, ...].
+     -> correct_soll: [5] (Kennziffern auf Soll-Seite), correct_haben: [4] (Kennziffern auf Haben-Seite).
+   - "essay": Klassische offene Textaufgabe ohne feste Zahl/Auswahl (z. B. Abschlussprüfung Teil 1/2).
+3. AUTOMATISCHE THEMEN-KLASSIFIZIERUNG (topic):
+   Wähle genau 1 passenden Bereich:
+   "BWL & Organisation" | "Beschaffung & Logistik" | "Marketing & Marktforschung" | "IT & Kommunikation" | "Veranstaltungstechnik & VKO" | "Sicherheit & Arbeitsschutz" | "Rechnungswesen & Steuern" | "Wirtschaft & Recht (HGB/BGB)" | "Ausbildung, Arbeit & Soziales"
+4. VERBINDLICHE LÖSUNGS-TREUE & KLARE ERKLÄRUNG:
+   - Übernimm bei jeder Aufgabe exakt die offizielle Lösung aus OFFIZIELLE IHK-LÖSUNGEN (falls vorhanden).
+   - Gib in explanation_de & explanation_vn eine präzise, prüfungsorientierte Erklärung, WARUM diese Lösung richtig ist (bei Rechenaufgaben vollständiger Rechenweg + Casio fx-580VN X!).
 
 ANTWORTE NUR ALS VALIDES JSON:
 {
+  "last_active_situation_de": "Falls eine Situation am Ende der Seite noch für die nächste Seite gilt, sonst leer",
   "questions": [
     {
-      "section_label": "Aufgabe ${startNumber} · Thema",
-      "q_type": "essay",
-      "points": 10,
-      "question_de": "Vollständige Originalaufgabe (inkl. relevanter Situationsdaten)",
-      "question_vn": "Bản dịch tiếng Việt rõ ràng",
-      "options": [],
-      "correct_index": null,
-      "model_answer_de": "Vollständige IHK-Musterlösung mit Rechenweg",
-      "model_answer_vn": "Bài mẫu tiếng Việt (+ phím Casio fx-580VN X nếu có tính toán)",
-      "explanation_de": "Prüferhinweis DE",
-      "explanation_vn": "Lưu ý ăn điểm / bẫy đề IHK VN",
-      "diagram_json": null
+      "task_number": 1,
+      "section_label": "Aufgabe 1",
+      "interactive_type": "single_choice",
+      "topic": "BWL & Organisation",
+      "grading_mode": "globalbewertung",
+      "exact_points": 2.13,
+      "source_page_num": 2,
+      "needs_source_image": false,
+      "situation_de": "",
+      "situation_vn": "",
+      "question_de": "Exakte Originalaufgabe...",
+      "question_vn": "Bản dịch tiếng Việt sát nghĩa...",
+      "options": [{"de": "...", "vn": "..."}],
+      "correct_index": 1,
+      "required_count": null,
+      "correct_indices": [],
+      "ordering_items": [],
+      "correct_order": [],
+      "matching_sources": [],
+      "matching_targets": [],
+      "correct_matches": [],
+      "numeric_answer": "",
+      "numeric_unit": "",
+      "numeric_tolerance": 0.05,
+      "kontierung_accounts": [],
+      "correct_soll": [],
+      "correct_haben": [],
+      "model_answer_de": "",
+      "model_answer_vn": "",
+      "explanation_de": "Kurze klare Begründung DE",
+      "explanation_vn": "Giải thích dễ hiểu bằng tiếng Việt (+ bấm Casio fx-580VN X nếu có tính toán)"
     }
   ]
 }
 
-${rawText.trim() ? `KLAUSUR-TEXT:\n${rawText.trim().slice(0, 24000)}` : 'Lies alle Aufgaben vollständig aus den angehängten Prüfungsseiten aus.'}${safeSolBlock}`;
+${rawText.trim() ? `KLAUSUR-SEITEN:\n${rawText.trim().slice(0, 22000)}` : 'Lies alle Aufgaben vollständig aus den angehängten Prüfungsseiten aus.'}${safeCompanyBlock}${safeCarryBlock}${safeSolBlock}`;
 
       const parts = [{ text: prompt }];
       if (Array.isArray(images)) {
@@ -1634,15 +1808,13 @@ ${rawText.trim() ? `KLAUSUR-TEXT:\n${rawText.trim().slice(0, 24000)}` : 'Lies al
         }
       }
 
-      const isCalcExam = isMathOrAccountingContent(rawText, examTitle);
       const result = await callGemini({
         parts,
         expectJson: true,
-        // Luôn dùng tầng Strong nhanh (gpt-4.1-mini) để không dính 504 timeout Vercel khi số hóa đề dài!
         preferReasoning: false,
         strictStrong: true,
-        maxTokens: 8200,
-        temperature: isCalcExam ? 0.05 : 0.15,
+        maxTokens: 11000,
+        temperature: 0.05,
       });
       return res.status(200).json({ data: result });
     }
