@@ -3049,39 +3049,62 @@ ${item.text}`
     showToast(`Đã nối thêm ${rows.length} câu hỏi mới vào bài Test!`);
   };
 
-  const handleCreateExam = async (examData) => {
-    if (!isAdmin || !supabase) return;
-    const { error } = await supabase.from('mock_exams').insert(examData);
+  const handleCreateExam = async (examData, { silent = false } = {}) => {
+    if (!isAdmin || !supabase) return null;
+    const { data, error } = await supabase.from('mock_exams').insert(examData).select().single();
     if (error) {
-      showToast(error.message, 'error');
-      return;
+      if (!silent) showToast(error.message, 'error');
+      throw error;
     }
-    await loadCurriculum();
-    showToast('Đã tạo bộ đề thi cũ mới! Giờ hãy bấm "+ Nạp thêm trang đề" để quét câu hỏi vào.');
+    if (!silent) {
+      await loadCurriculum();
+      showToast('Đã tạo bộ đề thi cũ mới!');
+    }
+    return data;
   };
 
-  const handleAppendExamQuestions = async (examId, questionsList, existingCount) => {
+  const handleAppendExamQuestions = async (
+    examId,
+    questionsList,
+    existingCount = 0,
+    { silent = false, alreadyFormattedRows = false } = {}
+  ) => {
     if (!isAdmin || !supabase) return;
-    const rows = questionsList.map((q, idx) => ({
-      exam_id: examId,
-      sort_order: existingCount + idx + 1,
-      section_label: q.section_label || `Aufgabe ${existingCount + idx + 1}`,
-      q_type: q.q_type === 'mc' ? 'mc' : 'essay',
-      points: Number(q.points || 10),
-      question_de: q.question_de || '',
-      question_vn: q.question_vn || '',
-      options: q.q_type === 'mc' ? q.options || [] : [],
-      correct_index: q.q_type === 'mc' ? Number(q.correct_index ?? 0) : null,
-      model_answer_de: q.model_answer_de || '',
-      model_answer_vn: q.model_answer_vn || '',
-      explanation_de: q.explanation_de || '',
-      explanation_vn: q.explanation_vn || '',
-      diagram_json: q.diagram_json || null,
-    }));
-    const { error } = await supabase.from('mock_exam_questions').insert(rows);
-    if (error) throw error;
-    await loadCurriculum();
-    showToast(`Đã nạp thành công ${rows.length} câu hỏi vào bộ đề thi!`);
+    const rows = alreadyFormattedRows
+      ? questionsList.map((row, idx) => ({
+          ...row,
+          exam_id: examId,
+          sort_order: row.sort_order || existingCount + idx + 1,
+        }))
+      : questionsList.map((q, idx) => ({
+          exam_id: examId,
+          sort_order: existingCount + idx + 1,
+          section_label: q.section_label || `Aufgabe ${existingCount + idx + 1}`,
+          q_type: q.q_type === 'mc' ? 'mc' : 'essay',
+          points: Number(q.points || 10),
+          question_de: q.question_de || '',
+          question_vn: q.question_vn || '',
+          options: q.q_type === 'mc' ? q.options || [] : [],
+          correct_index: q.q_type === 'mc' ? (q.correct_index === null || q.correct_index === undefined ? null : Number(q.correct_index)) : null,
+          model_answer_de: q.model_answer_de || '',
+          model_answer_vn: q.model_answer_vn || '',
+          explanation_de: q.explanation_de || '',
+          explanation_vn: q.explanation_vn || '',
+          diagram_json: q.diagram_json || null,
+        }));
+
+    // Chen theo lo 25 cau de an toan ngay ca khi de co kem anh chup Beleg/Symbole!
+    const CHUNK = 25;
+    for (let i = 0; i < rows.length; i += CHUNK) {
+      const slice = rows.slice(i, i + CHUNK);
+      const { error } = await supabase.from('mock_exam_questions').insert(slice);
+      if (error) throw error;
+    }
+
+    if (!silent) {
+      await loadCurriculum();
+      showToast(`Đã nạp thành công ${rows.length} câu hỏi vào Phòng thi thử!`);
+    }
   };
 
   const handleDeleteExam = async (examId, title) => {
