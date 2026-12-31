@@ -211,6 +211,68 @@ function formatClock(totalSeconds) {
   return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
 }
 
+const EXAM_OCR_CACHE_KEY = 'lernplan2028_exam_ocr_cache_v1';
+
+function loadExamOcrCache(fileKey) {
+  try {
+    const store = JSON.parse(localStorage.getItem(EXAM_OCR_CACHE_KEY) || '{}') || {};
+    const entry = store[fileKey];
+    if (entry && Array.isArray(entry.pages) && entry.pages.length > 0) {
+      return entry.pages;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function saveExamOcrCache(fileKey, pages) {
+  try {
+    const store = JSON.parse(localStorage.getItem(EXAM_OCR_CACHE_KEY) || '{}') || {};
+    const slimPages = pages.map((p) => ({
+      pageNum: p.pageNum,
+      text: p.text,
+      charCount: p.charCount,
+      hasImage: p.hasImage,
+      isBlank: p.isBlank,
+      isVisualHint: p.isVisualHint,
+      isSolutionPage: p.isSolutionPage,
+      needsOcr: false,
+    }));
+    const keys = Object.keys(store);
+    if (keys.length >= 4) {
+      delete store[keys[0]];
+    }
+    store[fileKey] = { pages: slimPages, savedAt: Date.now() };
+    localStorage.setItem(EXAM_OCR_CACHE_KEY, JSON.stringify(store));
+  } catch {
+    // ignore quota
+  }
+}
+
+function extractTrailingSituation(pageText = '') {
+  const txt = String(pageText || '');
+  const matches = [...txt.matchAll(/Situation\s+zur?\s+[\d.,\s]+(?:bis|und)\s+\d+\.?\s*Aufgabe[\s\S]{0,900}?(?=\b\d{1,2}\.\s*Aufgabe\b|$)/gi)];
+  if (matches.length === 0) return '';
+  return matches[matches.length - 1][0].trim().slice(0, 950);
+}
+
+function splitSinglePageIntoHalves(pageText = '') {
+  const txt = String(pageText || '');
+  const positions = [];
+  for (const m of txt.matchAll(/(?:^|\n|\s)(\d{1,2}\.\s*Aufgabe\b)/gi)) {
+    if (typeof m.index === 'number' && m.index > 30) {
+      positions.push(m.index);
+    }
+  }
+  if (positions.length < 2) return [txt];
+  const midIdx = positions[Math.floor(positions.length / 2)];
+  const p1 = txt.slice(0, midIdx).trim();
+  const p2 = txt.slice(midIdx).trim();
+  if (!p1 || !p2) return [txt];
+  return [p1, p2];
+}
+
 export default function MockExamCenter({
   mockExams = [],
   mockExamQuestions = [],
@@ -471,7 +533,14 @@ export default function MockExamCenter({
     setScanProgress({ fileIdx: 0, fileTotal: files.length, pct: 4 });
 
     const pushLog = (msg, kind = 'info') => {
-      setScanLog((prev) => [...prev, { msg, kind, at: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) }]);
+      setScanLog((prev) => [
+        ...prev,
+        {
+          msg,
+          kind,
+          at: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+        },
+      ]);
     };
 
     try {
@@ -480,6 +549,7 @@ export default function MockExamCenter({
       for (let fIdx = 0; fIdx < files.length; fIdx++) {
         if (scanAbortRef.current) break;
         const file = files[fIdx];
+        const fileCacheKey = `${file.name}::${file.size}`;
         setScanProgress({ fileIdx: fIdx + 1, fileTotal: files.length, pct: Math.round(((fIdx + 0.05) / files.length) * 100) });
         setScanStatus(`[File ${fIdx + 1}/${files.length}] Đang mở "${file.name}"...`);
         pushLog(`📄 Đang xử lý: ${file.name}`);
@@ -487,60 +557,73 @@ export default function MockExamCenter({
         try {
           const doc = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
           const totalPages = Math.min(doc.numPages, 40);
-          const pages = [];
           const pageImageMap = {};
+          let pages = loadExamOcrCache(fileCacheKey);
 
-          // Step 1: Inspect all pages
-          for (let p = 1; p <= totalPages; p++) {
-            if (scanAbortRef.current) break;
-            setScanStatus(`[${file.name}] Soi cấu trúc trang ${p}/${totalPages}...`);
-            const info = await inspectExamPdfPage(doc, p, pdfjsLib);
-            pages.push(info);
-            // Chụp sẵn ảnh nén 900px cho các trang có Beleg/Symbole/hình vẽ (trừ trang bìa 1 & trang trống)
-            if (!info.isBlank && p > 1 && !info.isSolutionPage && (info.isVisualHint || info.hasImage)) {
-              try {
-                const snap = await renderPdfPageToJpeg(doc, p, 920, 0.68);
-                pageImageMap[p] = snap.dataUrl;
-              } catch {
-                // ignore snapshot error
+          if (pages && pages.length > 0) {
+            pushLog(`⚡ Dùng lại bản OCR đã lưu cho "${file.name}" (${pages.length} trang — 0 giây, $0)!`, 'success');
+            for (const pg of pages) {
+              if (!pg.isBlank && pg.pageNum > 1 && !pg.isSolutionPage && (pg.isVisualHint || pg.hasImage)) {
+                try {
+                  const snap = await renderPdfPageToJpeg(doc, pg.pageNum, 920, 0.68);
+                  pageImageMap[pg.pageNum] = snap.dataUrl;
+                } catch {
+                  // ignore
+                }
               }
             }
-          }
-          if (scanAbortRef.current) break;
-
-          // Step 2: Parallel Vision OCR ONLY for scanned / low-text / scanned-solution pages
-          const ocrTargets = pages.filter((p) => p.needsOcr);
-          if (ocrTargets.length > 0) {
-            pushLog(`🔍 Phát hiện ${ocrTargets.length} trang scan/ảnh — đang OCR song song 3 trang/lượt...`);
-            for (let s = 0; s < ocrTargets.length; s += 3) {
+          } else {
+            pages = [];
+            for (let p = 1; p <= totalPages; p++) {
               if (scanAbortRef.current) break;
-              const batch = ocrTargets.slice(s, s + 3);
-              setScanStatus(`[${file.name}] OCR trang ${batch.map((x) => x.pageNum).join(', ')} (${s}/${ocrTargets.length})...`);
-              await Promise.all(
-                batch.map(async (pg) => {
-                  try {
-                    const rendered = await renderPdfPageToJpeg(doc, pg.pageNum, 1300, 0.76);
-                    const ocrRes = await callApiSafe('ocr_pdf_page', {
-                      pageNum: pg.pageNum,
-                      image: { base64: rendered.base64, mimeType: rendered.mimeType },
-                      existingText: pg.text,
-                    });
-                    if (ocrRes?.text && !ocrRes?.isEmpty) {
-                      pg.text = ocrRes.text.trim();
-                      pg.charCount = pg.text.length;
-                      pg.isBlank = false;
-                      if (/\blösungen\b|lösungsschlüssel|teilbewertung/i.test(pg.text) && pg.pageNum > 1) {
-                        pg.isSolutionPage = true;
-                      }
-                    }
-                  } catch {
-                    // keep existing text
-                  }
-                })
-              );
+              setScanStatus(`[${file.name}] Soi cấu trúc trang ${p}/${totalPages}...`);
+              const info = await inspectExamPdfPage(doc, p, pdfjsLib);
+              pages.push(info);
+              if (!info.isBlank && p > 1 && !info.isSolutionPage && (info.isVisualHint || info.hasImage)) {
+                try {
+                  const snap = await renderPdfPageToJpeg(doc, p, 920, 0.68);
+                  pageImageMap[p] = snap.dataUrl;
+                } catch {
+                  // ignore
+                }
+              }
             }
+            if (scanAbortRef.current) break;
+
+            const ocrTargets = pages.filter((p) => p.needsOcr);
+            if (ocrTargets.length > 0) {
+              pushLog(`🔍 Phát hiện ${ocrTargets.length} trang scan/ảnh — đang OCR song song 3 trang/lượt...`);
+              for (let s = 0; s < ocrTargets.length; s += 3) {
+                if (scanAbortRef.current) break;
+                const batch = ocrTargets.slice(s, s + 3);
+                setScanStatus(`[${file.name}] OCR trang ${batch.map((x) => x.pageNum).join(', ')} (${s}/${ocrTargets.length})...`);
+                await Promise.all(
+                  batch.map(async (pg) => {
+                    try {
+                      const rendered = await renderPdfPageToJpeg(doc, pg.pageNum, 1300, 0.76);
+                      const ocrRes = await callApiSafe('ocr_pdf_page', {
+                        pageNum: pg.pageNum,
+                        image: { base64: rendered.base64, mimeType: rendered.mimeType },
+                        existingText: pg.text,
+                      });
+                      if (ocrRes?.text && !ocrRes?.isEmpty) {
+                        pg.text = ocrRes.text.trim();
+                        pg.charCount = pg.text.length;
+                        pg.isBlank = false;
+                        if (/\blösungen\b|lösungsschlüssel|teilbewertung/i.test(pg.text) && pg.pageNum > 1) {
+                          pg.isSolutionPage = true;
+                        }
+                      }
+                    } catch {
+                      // keep existing text
+                    }
+                  })
+                );
+              }
+            }
+            if (scanAbortRef.current) break;
+            saveExamOcrCache(fileCacheKey, pages);
           }
-          if (scanAbortRef.current) break;
 
           const nonBlankPages = pages.filter((p) => !p.isBlank);
           if (nonBlankPages.length === 0) {
@@ -548,7 +631,6 @@ export default function MockExamCenter({
             continue;
           }
 
-          // Step 3: Auto-analyze cover, official rules, company profile & solutions table
           setScanStatus(`[${file.name}] AI đang phân loại đề, đọc điều luật & khớp bảng đáp án IHK...`);
           const detectedSolPages = nonBlankPages.filter((p) => p.isSolutionPage);
           const candidateSolText = [
@@ -576,11 +658,14 @@ export default function MockExamCenter({
           const durationMin = Number(metaRes?.duration_minutes) || (examCategory === 'Zwischenprüfung' ? 120 : 90);
           const solutionsMap = metaRes?.solutions_map && typeof metaRes.solutions_map === 'object' ? metaRes.solutions_map : {};
           const solCount = Object.keys(solutionsMap).length;
-          const solPageNumsSet = new Set((Array.isArray(metaRes?.solution_page_nums) ? metaRes.solution_page_nums : detectedSolPages.map((p) => p.pageNum)).map(Number));
+          const solPageNumsSet = new Set(
+            (Array.isArray(metaRes?.solution_page_nums) ? metaRes.solution_page_nums : detectedSolPages.map((p) => p.pageNum)).map(Number)
+          );
 
-          let qPageNums = Array.isArray(metaRes?.question_page_nums) && metaRes.question_page_nums.length > 0
-            ? metaRes.question_page_nums.map(Number).filter((n) => !solPageNumsSet.has(n))
-            : nonBlankPages.filter((p) => p.pageNum > 1 && !solPageNumsSet.has(p.pageNum)).map((p) => p.pageNum);
+          let qPageNums =
+            Array.isArray(metaRes?.question_page_nums) && metaRes.question_page_nums.length > 0
+              ? metaRes.question_page_nums.map(Number).filter((n) => !solPageNumsSet.has(n))
+              : nonBlankPages.filter((p) => p.pageNum > 1 && !solPageNumsSet.has(p.pageNum)).map((p) => p.pageNum);
           if (qPageNums.length === 0) {
             qPageNums = nonBlankPages.filter((p) => !solPageNumsSet.has(p.pageNum)).map((p) => p.pageNum);
           }
@@ -592,118 +677,181 @@ export default function MockExamCenter({
             'success'
           );
 
-          // Step 4: Create exam in Supabase immediately
-          const createdExam = await onCreateExam(
-            {
-              title_de: examTitleDe,
-              title_vn: metaRes?.title_vn || '',
-              year_label: metaRes?.year_label || `${examCategory === 'Zwischenprüfung' ? 'ZP' : 'IHK'} ${metaRes?.year || ''}`.trim(),
-              duration_minutes: durationMin,
-              description_vn: serializeExamMeta({
-                summary_vn: `Đề thi gốc IHK (${file.name}) · ${durationMin} phút${metaRes?.total_tasks ? ` · ${metaRes.total_tasks} câu` : ''}`,
-                category: examCategory,
-                year: metaRes?.year || null,
-                season: metaRes?.season || '',
-                exam_code: metaRes?.exam_code || '',
-                total_tasks: metaRes?.total_tasks || null,
-                total_points: metaRes?.total_points || 100,
-                points_per_task: metaRes?.points_per_task || null,
-                rules_de: metaRes?.rules_de || '',
-                rules_vn: metaRes?.rules_vn || '',
-                company_profile_de: metaRes?.company_profile_de || '',
-                company_profile_vn: metaRes?.company_profile_vn || '',
-                teilbewertung_tasks: Array.isArray(metaRes?.teilbewertung_tasks) ? metaRes.teilbewertung_tasks : [],
-                has_official_solutions: solCount > 0,
-                source_file_name: file.name,
-              }),
-            },
-            { silent: true }
+          const existingEmptyShell = mockExams.find(
+            (ex) =>
+              (ex.title_de || '').trim().toLowerCase() === examTitleDe.trim().toLowerCase() &&
+              mockExamQuestions.filter((q) => q.exam_id === ex.id).length === 0
           );
+
+          const createdExam =
+            existingEmptyShell ||
+            (await onCreateExam(
+              {
+                title_de: examTitleDe,
+                title_vn: metaRes?.title_vn || '',
+                year_label: metaRes?.year_label || `${examCategory === 'Zwischenprüfung' ? 'ZP' : 'IHK'} ${metaRes?.year || ''}`.trim(),
+                duration_minutes: durationMin,
+                description_vn: serializeExamMeta({
+                  summary_vn: `Đề thi gốc IHK (${file.name}) · ${durationMin} phút${metaRes?.total_tasks ? ` · ${metaRes.total_tasks} câu` : ''}`,
+                  category: examCategory,
+                  year: metaRes?.year || null,
+                  season: metaRes?.season || '',
+                  exam_code: metaRes?.exam_code || '',
+                  total_tasks: metaRes?.total_tasks || null,
+                  total_points: metaRes?.total_points || 100,
+                  points_per_task: metaRes?.points_per_task || null,
+                  rules_de: metaRes?.rules_de || '',
+                  rules_vn: metaRes?.rules_vn || '',
+                  company_profile_de: metaRes?.company_profile_de || '',
+                  company_profile_vn: metaRes?.company_profile_vn || '',
+                  teilbewertung_tasks: Array.isArray(metaRes?.teilbewertung_tasks) ? metaRes.teilbewertung_tasks : [],
+                  has_official_solutions: solCount > 0,
+                  source_file_name: file.name,
+                }),
+              },
+              { silent: true }
+            ));
 
           if (!createdExam?.id) {
             throw new Error('Không tạo được bản ghi bộ đề trên Supabase (kiểm tra quyền Admin).');
           }
 
-          // Step 5: Digitize question pages in batches of 2 pages for 100% accuracy & zero timeouts!
-          const BATCH_PAGES = 2;
-          const allExtractedRows = [];
-          let carrySituation = '';
-
-          for (let b = 0; b < qPageNums.length; b += BATCH_PAGES) {
-            if (scanAbortRef.current) break;
-            const sliceNums = qPageNums.slice(b, b + BATCH_PAGES);
-            const slicePages = sliceNums.map((n) => pages.find((p) => p.pageNum === n)).filter(Boolean);
-            const rawSliceText = slicePages.map((p) => `=== Seite ${p.pageNum} ===\n${p.text}`).join('\n\n');
-
-            // Find task numbers mentioned in these 2 pages to pass exact official solutions slice!
-            const taskNumsInSlice = new Set();
-            for (const m of rawSliceText.matchAll(/\b(\d{1,2})\.\s*Aufgabe\b/gi)) {
-              taskNumsInSlice.add(String(Number(m[1])));
-            }
-            for (const m of rawSliceText.matchAll(/\bAufgabe\s*(\d{1,2})\b/gi)) {
-              taskNumsInSlice.add(String(Number(m[1])));
-            }
-            const solLines = [];
-            if (solCount > 0) {
-              const keysToInclude = taskNumsInSlice.size > 0
-                ? [...taskNumsInSlice].sort((a, b2) => Number(a) - Number(b2))
+          const buildSolSliceForText = (txt) => {
+            if (solCount === 0) return '';
+            const taskNums = new Set();
+            for (const m of txt.matchAll(/\b(\d{1,2})\.\s*Aufgabe\b/gi)) taskNums.add(String(Number(m[1])));
+            for (const m of txt.matchAll(/\bAufgabe\s*(\d{1,2})\b/gi)) taskNums.add(String(Number(m[1])));
+            const keys =
+              taskNums.size > 0
+                ? [...taskNums].sort((a, b2) => Number(a) - Number(b2))
                 : Object.keys(solutionsMap).sort((a, b2) => Number(a) - Number(b2));
-              keysToInclude.forEach((k) => {
+            return keys
+              .map((k) => {
                 const entry = solutionsMap[k];
-                if (entry) {
-                  solLines.push(
-                    `Aufgabe ${k}: ${entry.raw}${entry.teilbewertung ? ' [TEILBEWERTUNG]' : ' [GLOBALBEWERTUNG]'}${
-                      entry.funktion ? ` (Funktion ${entry.funktion})` : ''
-                    }`
-                  );
-                }
-              });
+                if (!entry) return '';
+                return `Aufgabe ${k}: ${entry.raw}${entry.teilbewertung ? ' [TEILBEWERTUNG]' : ' [GLOBALBEWERTUNG]'}${
+                  entry.funktion ? ` (Funktion ${entry.funktion})` : ''
+                }`;
+              })
+              .filter(Boolean)
+              .join('\n');
+          };
+
+          const digitizeOnePage = async (pg, prevPageText) => {
+            const rawPageText = `=== Seite ${pg.pageNum} ===\n${pg.text}`;
+            const carry = extractTrailingSituation(prevPageText);
+            const batchImages = [];
+            if (pg.isVisualHint && pageImageMap[pg.pageNum]) {
+              const b64 = pageImageMap[pg.pageNum].split(',')[1];
+              if (b64) batchImages.push({ base64: b64, mimeType: 'image/jpeg' });
             }
 
-            const batchPct = Math.round(((fIdx + 0.15 + 0.8 * (b / Math.max(1, qPageNums.length))) / files.length) * 100);
+            try {
+              const res = await callApiSafe(
+                'import_exam_batch',
+                {
+                  rawText: rawPageText,
+                  solutionSlice: buildSolSliceForText(rawPageText),
+                  companyProfile: metaRes?.company_profile_de || '',
+                  carryOverSituation: carry,
+                  images: batchImages,
+                  examTitle: examTitleDe,
+                  startNumber: 1,
+                  pointsPerTask: metaRes?.points_per_task || null,
+                },
+                1
+              );
+              return Array.isArray(res?.questions) ? res.questions : [];
+            } catch (pageErr) {
+              const halves = splitSinglePageIntoHalves(pg.text);
+              if (halves.length === 2) {
+                pushLog(`⚡ Trang ${pg.pageNum} nhiều câu, đang tự chia đôi xử lý nhanh...`);
+                const combined = [];
+                for (const halfTxt of halves) {
+                  const wrapped = `=== Seite ${pg.pageNum} ===\n${halfTxt}`;
+                  const subRes = await callApiSafe(
+                    'import_exam_batch',
+                    {
+                      rawText: wrapped,
+                      solutionSlice: buildSolSliceForText(wrapped),
+                      companyProfile: metaRes?.company_profile_de || '',
+                      carryOverSituation: carry,
+                      images: [],
+                      examTitle: examTitleDe,
+                      startNumber: 1,
+                      pointsPerTask: metaRes?.points_per_task || null,
+                    },
+                    1
+                  );
+                  if (Array.isArray(subRes?.questions)) combined.push(...subRes.questions);
+                }
+                return combined;
+              }
+              throw pageErr;
+            }
+          };
+
+          let totalSavedCount = 0;
+          const failedPages = [];
+          const PARALLEL_PAGES = 2;
+
+          for (let b = 0; b < qPageNums.length; b += PARALLEL_PAGES) {
+            if (scanAbortRef.current) break;
+            const pairNums = qPageNums.slice(b, b + PARALLEL_PAGES);
+            const batchPct = Math.round(((fIdx + 0.15 + 0.82 * (b / Math.max(1, qPageNums.length))) / files.length) * 100);
             setScanProgress({ fileIdx: fIdx + 1, fileTotal: files.length, pct: Math.min(99, batchPct) });
             setScanStatus(
-              `[${file.name}] Đang số hóa trang ${sliceNums.join('–')}/${qPageNums[qPageNums.length - 1]} (đã trích ${allExtractedRows.length} câu)...`
+              `[${file.name}] Đang số hóa song song trang ${pairNums.join(' & ')} / ${qPageNums[qPageNums.length - 1]} (đã lưu ${totalSavedCount} câu)...`
             );
 
-            // Send image ONLY for pages with visual symbols/Belege if text is short
-            const batchImages = [];
-            for (const pg of slicePages) {
-              if (pg.isVisualHint && pageImageMap[pg.pageNum]) {
-                const b64 = pageImageMap[pg.pageNum].split(',')[1];
-                if (b64) batchImages.push({ base64: b64, mimeType: 'image/jpeg' });
+            const pairResults = await Promise.all(
+              pairNums.map(async (pNum) => {
+                const pg = pages.find((p) => p.pageNum === pNum);
+                if (!pg) return { pNum, qs: [], err: null };
+                const prevPg = pages.find((p) => p.pageNum === pNum - 1);
+                try {
+                  const qs = await digitizeOnePage(pg, prevPg?.text || '');
+                  return { pNum, qs, err: null };
+                } catch (err) {
+                  return { pNum, qs: [], err: err?.message || 'Lỗi trang' };
+                }
+              })
+            );
+
+            const rowsToInsertNow = [];
+            for (const item of pairResults) {
+              if (item.err) {
+                failedPages.push(`Trang ${item.pNum} (${item.err})`);
+                pushLog(`⚠️ Trang ${item.pNum} gặp lỗi tạm: ${item.err} (vẫn tiếp tục các trang còn lại)`, 'error');
+              } else if (item.qs.length > 0) {
+                item.qs.forEach((qObj) => {
+                  const orderNum = Number(qObj.task_number) || totalSavedCount + rowsToInsertNow.length + 1;
+                  rowsToInsertNow.push(buildExamQuestionDbRow(createdExam.id, qObj, orderNum, pageImageMap));
+                });
+                pushLog(`✓ Trang ${item.pNum}: đã trích ${item.qs.length} câu`);
               }
             }
 
-            const batchRes = await callApiSafe('import_exam_batch', {
-              rawText: rawSliceText,
-              solutionSlice: solLines.join('\n'),
-              companyProfile: metaRes?.company_profile_de || '',
-              carryOverSituation: carrySituation,
-              images: batchImages.slice(0, 2),
-              examTitle: examTitleDe,
-              startNumber: allExtractedRows.length + 1,
-              pointsPerTask: metaRes?.points_per_task || null,
-            });
-
-            if (batchRes?.last_active_situation_de) {
-              carrySituation = String(batchRes.last_active_situation_de).trim();
+            if (rowsToInsertNow.length > 0) {
+              await onAppendExamQuestions(createdExam.id, rowsToInsertNow, totalSavedCount, {
+                silent: true,
+                alreadyFormattedRows: true,
+              });
+              totalSavedCount += rowsToInsertNow.length;
             }
-
-            const qsBatch = Array.isArray(batchRes?.questions) ? batchRes.questions : [];
-            qsBatch.forEach((qObj) => {
-              const row = buildExamQuestionDbRow(createdExam.id, qObj, allExtractedRows.length + 1, pageImageMap);
-              allExtractedRows.push(row);
-            });
           }
 
-          if (allExtractedRows.length > 0) {
-            setScanStatus(`[${file.name}] Đang lưu trọn bộ ${allExtractedRows.length} câu hỏi vào Supabase...`);
-            await onAppendExamQuestions(createdExam.id, allExtractedRows, 0, {
-              silent: fIdx < files.length - 1,
+          if (totalSavedCount > 0) {
+            await onAppendExamQuestions(createdExam.id, [], totalSavedCount, {
+              silent: false,
               alreadyFormattedRows: true,
             });
-            pushLog(`🎉 Hoàn tất "${examTitleDe}": đã lưu ${allExtractedRows.length} câu hỏi chuẩn 100%!`, 'success');
+            pushLog(
+              `🎉 Hoàn tất "${examTitleDe}": đã lưu ${totalSavedCount} câu hỏi chuẩn 100%${
+                failedPages.length > 0 ? ` (sót ${failedPages.length} trang: ${failedPages.join(', ')})` : '!'
+              }`,
+              'success'
+            );
           } else {
             pushLog(`⚠️ Không trích được câu hỏi nào từ "${file.name}".`, 'error');
           }

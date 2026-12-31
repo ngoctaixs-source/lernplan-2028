@@ -997,7 +997,7 @@ export default async function handler(req, res) {
     const t0 = Date.now();
     const report = {
       ok: false,
-      version: 'v33-exam-lab-pro',
+      version: 'v34-exam-lab-fast',
       activeEngine: null,
       openrouterConfigured: Boolean(orKey),
       latencyMs: null,
@@ -1720,48 +1720,25 @@ ANTWORTE NUR ALS VALIDES JSON:
           : 'Übernimm die Originalpunkte der Aufgabe (oder schätze realistisch 2–15 Punkte).';
 
       const prompt = `Du digitalisierst echte IHK-Prüfungsaufgaben ("Veranstaltungskaufmann / Veranstaltungskauffrau") zu 100% ORIGINALGETREU (Deutsch + Vietnamesisch).
-Prüfung: "${examTitle}"
-Erwartete Startnummer: ${startNumber}
-${defaultPtsHint}
+Prüfung: "${examTitle}" | Startnummer: ${startNumber} | ${defaultPtsHint}
 
-STRENGE REGELN FÜR 100% ORIGINALGETREUE EXTRAKTION:
-1. NICHTS ERFINDEN, NICHTS VERKÜRZEN, KEINE AUFGABE AUSLASSEN!
-   - Übernimm den deutschen Originaltext, alle Tabellen (sauber als Markdown-Tabelle), Zahlen, Belege und abgedruckte Gesetzesauszüge (§ 1 BetrVG, § 13 ArbSchG usw.) zu 100% exakt.
-   - IGNORIERE nur echte Nicht-Prüfungstexte wie die Umfrage "PRÜFUNGSZEIT - NICHT BESTANDTEIL DER PRÜFUNG!" oder leere Rechenkästchen.
-   - Wenn eine gemeinsame "Situation zur X. bis Y. Aufgabe" über mehreren Aufgaben steht, kopiere sie in "situation_de" UND "situation_vn" bei JEDER betroffenen Aufgabe X..Y!
-   - Notiere bei jeder Aufgabe exakt "source_page_num" (die Seitenzahl aus "=== Seite X ===").
-   - Setze "needs_source_image": true NUR dann, wenn die Aufgabe ein abgedrucktes visuelles Element braucht, das als Text nicht vollständig darstellbar ist (z. B. Gefahrensymbole/Piktogramme, Original-Kontoauszug/Beleg, Organigramm-Zeichnung, Schaubild).
-2. EXAKTE ZUORDNUNG DER 7 INTERAKTIVEN AUFGABENTYPEN (interactive_type):
-   - "single_choice": Genau 1 richtige Antwort aus N Optionen (z. B. 1..5).
-     -> options: [{"de":"...","vn":"..."}, ...], correct_index: 0-basiert (Achtung: Lösung "2" => correct_index: 1!).
-   - "multi_select": Genau K richtige Antworten auswählen (z. B. "welche 2 Inhalte", "Welche 3 Faktoren", Lösung "[2,5]" oder "[2,4,7]").
-     -> options: [{"de":"...","vn":"..."}, ...], required_count: K, correct_indices: 0-basiertes Array (Achtung: Lösung "[2,5]" => correct_indices: [1, 4]!), grading_mode: "teilbewertung".
-   - "ordering": Reihenfolgeaufgabe ("Bringen Sie ... in die richtige Reihenfolge, indem Sie die Ziffern 1 bis N in die Kästchen eintragen", Lösung z. B. "4,1,3,5,2").
-     -> ordering_items: [{"de":"...","vn":"..."}, ...] EXAKT in der von oben nach unten abgedruckten Reihenfolge auf dem Aufgabenblatt!
-     -> correct_order: [4, 1, 3, 5, 2] (= die offiziellen Lösungsziffern von oben nach unten, also 1. Item bekommt Rang 4, 2. Item bekommt Rang 1 usw. — EXAKT wie auf dem IHK-Lösungsbogen!).
-     -> grading_mode: "teilbewertung".
-   - "matching": Zuordnungsaufgabe ("Ordnen Sie zu, indem Sie die Kennziffern ... in die Kästchen neben ... eintragen", Lösung z. B. "1,4,3,5,2" oder "6,1,5").
-     -> matching_sources: [{"num":1,"de":"...","vn":"..."}, ...] (die nummerierten Vorgaben 1..M; bei visuellen Symbolen z. B. "Symbol 1 (siehe Originalbild)").
-     -> matching_targets: [{"de":"...","vn":"..."}, ...] (die Zielbegriffe von oben nach unten).
-     -> correct_matches: [1, 4, 3, 5, 2] (für jedes Target von oben nach unten die richtige Kennziffer aus matching_sources!).
-     -> grading_mode: "teilbewertung".
-   - "numeric": Offene Rechenaufgabe / Zahlenantwort ("Ermitteln Sie...", "Wie viel €...", Lösung z. B. "22,43", "833,33", "210.000,00", "28.571,43", "2.290,00").
-     -> numeric_answer: exakte offizielle Zahl als String (z. B. "22,43"), numeric_unit: "%" oder "€" oder "Stück" oder "", numeric_tolerance: 0.05.
-     -> model_answer_de: Kompletter Rechenweg. model_answer_vn: Giải từng bước cực dễ hiểu + phím bấm máy tính **Casio fx-580VN X**!
-   - "kontierung": Kontierungsaufgabe mit Soll und Haben ("Kontieren Sie ... getrennt nach Soll und Haben", Lösung z. B. "5/4" oder "1,3/4").
-     -> kontierung_accounts: [{"num":1,"de":"Technische Anlagen und Maschinen (0400)","vn":"..."}, ...].
-     -> correct_soll: [5] (Kennziffern auf Soll-Seite), correct_haben: [4] (Kennziffern auf Haben-Seite).
-   - "essay": Klassische offene Textaufgabe ohne feste Zahl/Auswahl (z. B. Abschlussprüfung Teil 1/2).
-3. AUTOMATISCHE THEMEN-KLASSIFIZIERUNG (topic):
-   Wähle genau 1 passenden Bereich:
-   "BWL & Organisation" | "Beschaffung & Logistik" | "Marketing & Marktforschung" | "IT & Kommunikation" | "Veranstaltungstechnik & VKO" | "Sicherheit & Arbeitsschutz" | "Rechnungswesen & Steuern" | "Wirtschaft & Recht (HGB/BGB)" | "Ausbildung, Arbeit & Soziales"
-4. VERBINDLICHE LÖSUNGS-TREUE & KLARE ERKLÄRUNG:
-   - Übernimm bei jeder Aufgabe exakt die offizielle Lösung aus OFFIZIELLE IHK-LÖSUNGEN (falls vorhanden).
-   - Gib in explanation_de & explanation_vn eine präzise, prüfungsorientierte Erklärung, WARUM diese Lösung richtig ist (bei Rechenaufgaben vollständiger Rechenweg + Casio fx-580VN X!).
+STRENGE REGELN:
+1. NICHTS ERFINDEN, KEINE AUFGABE AUSLASSEN! Übernimm Originaltext, Tabellen (Markdown), Zahlen, Belege und Gesetzesauszüge 100% exakt. Ignoriere nur "PRÜFUNGSZEIT - NICHT BESTANDTEIL DER PRÜFUNG!" und leere Rechenkästchen.
+2. Steht eine gemeinsame "Situation zur X. bis Y. Aufgabe" über mehreren Aufgaben, kopiere sie in "situation_de" & "situation_vn" bei jeder betroffenen Aufgabe.
+3. Notiere "source_page_num" exakt aus "=== Seite X ===". Setze "needs_source_image": true NUR bei echten Grafiken/Symbolen/Original-Kontoauszügen/Belegen.
+4. EXAKTE 7 TYPEN ("interactive_type") — gib NUR die zum Typ passenden Felder aus (lasse unbenutzte Felder einfach weg für schnelles, kompaktes JSON!):
+   - "single_choice": options:[{"de","vn"}], correct_index (0-basiert: Lösung "2" => 1).
+   - "multi_select": options:[{"de","vn"}], required_count:K, correct_indices (0-basiert: "[2,5]" => [1,4]), grading_mode:"teilbewertung".
+   - "ordering": ordering_items:[{"de","vn"}] (Originalreihenfolge oben->unten), correct_order:[4,1,3,5,2] (exakte Ziffern oben->unten), grading_mode:"teilbewertung".
+   - "matching": matching_sources:[{"num":1,"de","vn"}], matching_targets:[{"de","vn"}], correct_matches:[1,4,3,5,2], grading_mode:"teilbewertung".
+   - "numeric": numeric_answer:"22,43", numeric_unit:"%"|"€"|"", numeric_tolerance:0.05, model_answer_de (Rechenweg), model_answer_vn (Giải từng bước + Casio fx-580VN X).
+   - "kontierung": kontierung_accounts:[{"num":1,"de","vn"}], correct_soll:[5], correct_haben:[4].
+   - "essay": model_answer_de, model_answer_vn.
+5. "topic" (genau 1): "BWL & Organisation" | "Beschaffung & Logistik" | "Marketing & Marktforschung" | "IT & Kommunikation" | "Veranstaltungstechnik & VKO" | "Sicherheit & Arbeitsschutz" | "Rechnungswesen & Steuern" | "Wirtschaft & Recht (HGB/BGB)" | "Ausbildung, Arbeit & Soziales".
+6. Übernimm offizielle Lösungen aus OFFIZIELLE IHK-LÖSUNGEN zu 100%. Halte explanation_de & explanation_vn prägnant (1–3 Sätze; bei Rechenaufgaben kompletter Rechenweg + Casio).
 
-ANTWORTE NUR ALS VALIDES JSON:
+ANTWORTE NUR ALS KOMPAKTES, VALIDES JSON:
 {
-  "last_active_situation_de": "Falls eine Situation am Ende der Seite noch für die nächste Seite gilt, sonst leer",
   "questions": [
     {
       "task_number": 1,
@@ -1774,36 +1751,21 @@ ANTWORTE NUR ALS VALIDES JSON:
       "needs_source_image": false,
       "situation_de": "",
       "situation_vn": "",
-      "question_de": "Exakte Originalaufgabe...",
-      "question_vn": "Bản dịch tiếng Việt sát nghĩa...",
+      "question_de": "...",
+      "question_vn": "...",
       "options": [{"de": "...", "vn": "..."}],
       "correct_index": 1,
-      "required_count": null,
-      "correct_indices": [],
-      "ordering_items": [],
-      "correct_order": [],
-      "matching_sources": [],
-      "matching_targets": [],
-      "correct_matches": [],
-      "numeric_answer": "",
-      "numeric_unit": "",
-      "numeric_tolerance": 0.05,
-      "kontierung_accounts": [],
-      "correct_soll": [],
-      "correct_haben": [],
-      "model_answer_de": "",
-      "model_answer_vn": "",
-      "explanation_de": "Kurze klare Begründung DE",
-      "explanation_vn": "Giải thích dễ hiểu bằng tiếng Việt (+ bấm Casio fx-580VN X nếu có tính toán)"
+      "explanation_de": "...",
+      "explanation_vn": "..."
     }
   ]
 }
 
-${rawText.trim() ? `KLAUSUR-SEITEN:\n${rawText.trim().slice(0, 22000)}` : 'Lies alle Aufgaben vollständig aus den angehängten Prüfungsseiten aus.'}${safeCompanyBlock}${safeCarryBlock}${safeSolBlock}`;
+${rawText.trim() ? `KLAUSUR-SEITE:\n${rawText.trim().slice(0, 14000)}` : 'Lies alle Aufgaben vollständig aus den angehängten Seiten aus.'}${safeCompanyBlock}${safeCarryBlock}${safeSolBlock}`;
 
       const parts = [{ text: prompt }];
       if (Array.isArray(images)) {
-        for (const img of images.slice(0, 3)) {
+        for (const img of images.slice(0, 2)) {
           if (img?.base64) parts.push({ inlineData: { mimeType: img.mimeType || 'image/jpeg', data: img.base64 } });
         }
       }
@@ -1813,7 +1775,7 @@ ${rawText.trim() ? `KLAUSUR-SEITEN:\n${rawText.trim().slice(0, 22000)}` : 'Lies 
         expectJson: true,
         preferReasoning: false,
         strictStrong: true,
-        maxTokens: 11000,
+        maxTokens: 7000,
         temperature: 0.05,
       });
       return res.status(200).json({ data: result });

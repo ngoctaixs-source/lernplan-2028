@@ -3103,7 +3103,7 @@ ${item.text}`
 
     if (!silent) {
       await loadCurriculum();
-      showToast(`Đã nạp thành công ${rows.length} câu hỏi vào Phòng thi thử!`);
+      if (rows.length > 0) showToast(`Đã nạp thành công ${rows.length} câu hỏi vào Phòng thi thử!`);
     }
   };
 
